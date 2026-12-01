@@ -55,7 +55,6 @@ impl State {
 pub struct Connections {
     conns: Vec<Pooled<KafkaConnection>>,
     host_index: HashMap<String, usize>,
-    free_indices: Vec<usize>,
     state: State,
     config: PoolConfig,
 }
@@ -66,7 +65,6 @@ impl Connections {
         Connections {
             conns: Vec::new(),
             host_index: HashMap::new(),
-            free_indices: Vec::new(),
             state: State::new(),
             config: PoolConfig {
                 rw_timeout,
@@ -89,7 +87,6 @@ impl Connections {
         Connections {
             conns: Vec::new(),
             host_index: HashMap::new(),
-            free_indices: Vec::new(),
             state: State::new(),
             config: PoolConfig {
                 rw_timeout,
@@ -118,16 +115,10 @@ impl Connections {
         let cid = self.state.next_conn_id();
         let conn = Pooled::new(now, self.config.new_conn(cid, host)?);
 
-        if let Some(idx) = self.free_indices.pop() {
-            self.conns[idx] = conn;
-            self.host_index.insert(host.to_owned(), idx);
-            Ok(idx)
-        } else {
-            let idx = self.conns.len();
-            self.conns.push(conn);
-            self.host_index.insert(host.to_owned(), idx);
-            Ok(idx)
-        }
+        let idx = self.conns.len();
+        self.conns.push(conn);
+        self.host_index.insert(host.to_owned(), idx);
+        Ok(idx)
     }
 
     fn ensure_connected(

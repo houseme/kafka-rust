@@ -551,7 +551,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let AsyncConsumerMode::Native(native) = &mut consumer.mode;
+        let native = &mut consumer.native;
         native.coordinator = Some(hosts[0].to_string());
         for partition in PARTITIONS {
             native.leaders.insert(
@@ -581,8 +581,7 @@ impl Fixture {
     }
 
     fn native(&mut self) -> &mut NativeConsumer {
-        let AsyncConsumerMode::Native(native) = &mut self.consumer.mode;
-        native
+        &mut self.consumer.native
     }
 
     fn assert_initialized(&mut self) {

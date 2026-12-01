@@ -1,6 +1,7 @@
 //! Async producer for sending messages to Kafka.
 
 use bytes::{Bytes, BytesMut};
+use indexmap::IndexMap;
 use kafka_protocol::messages::{
     ApiKey, MetadataRequest, MetadataResponse, ProduceRequest, ProduceResponse, RequestHeader,
     TopicName, metadata_request::MetadataRequestTopic,
@@ -13,7 +14,6 @@ use rustfs_kafka::client::{Compression, RequiredAcks, SecurityConfig};
 use rustfs_kafka::error::{ConnectionError, Error, KafkaCode, ProtocolError, Result};
 use rustfs_kafka::producer::{AsBytes, Record};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tracing::debug;
@@ -27,12 +27,15 @@ const API_VERSION_PRODUCE: i16 = 9;
 const API_VERSION_METADATA: i16 = 1;
 
 struct NativeProducer {
-    client: Mutex<AsyncKafkaClient>,
-    state: Mutex<NativeProducerState>,
+    session: Mutex<ProducerSession>,
     required_acks: i16,
     ack_timeout_ms: i32,
     compression: Compression,
-    correlation: AtomicI32,
+}
+
+struct ProducerSession {
+    client: AsyncKafkaClient,
+    routing: NativeProducerState,
 }
 
 #[derive(Default)]
@@ -49,21 +52,7 @@ struct TopicRoute {
     available_partitions: Vec<i32>,
 }
 
-struct BrokerRecords<'a> {
-    topics: Vec<TopicRecords<'a>>,
-    topic_indices: HashMap<&'a str, usize>,
-}
-
-struct TopicRecords<'a> {
-    name: &'a str,
-    partitions: Vec<PartitionRecords>,
-    partition_indices: HashMap<i32, usize>,
-}
-
-struct PartitionRecords {
-    partition: i32,
-    records: Vec<KpRecord>,
-}
+type BrokerRecords<'a> = IndexMap<&'a str, IndexMap<i32, Vec<KpRecord>>>;
 
 struct ProduceResponseValidation {
     result: Result<()>,
@@ -80,16 +69,12 @@ struct PreparedProduceRequest {
     expected_acks: ExpectedProduceAcks,
 }
 
-enum AsyncProducerMode {
-    Native(Box<NativeProducer>),
-}
-
 /// An async Kafka producer.
 ///
 /// This producer always uses native async I/O via tokio sockets.
 /// Each send call uses the current Unix milliseconds as its records' CreateTime.
 pub struct AsyncProducer {
-    mode: AsyncProducerMode,
+    native: Box<NativeProducer>,
 }
 
 /// Configuration for constructing an [`AsyncProducer`].
@@ -147,7 +132,6 @@ pub struct AsyncProducerBuilder {
     hosts: Vec<String>,
     client_id: String,
     config: AsyncProducerConfig,
-    channel_capacity: usize,
     native_async: bool,
 }
 
@@ -159,7 +143,6 @@ impl AsyncProducerBuilder {
             hosts,
             client_id: "rustfs-kafka-async".to_owned(),
             config: AsyncProducerConfig::default(),
-            channel_capacity: 256,
             native_async: true,
         }
     }
@@ -205,8 +188,7 @@ impl AsyncProducerBuilder {
         note = "native async producers no longer use an internal channel; this setting is ignored"
     )]
     #[must_use]
-    pub fn with_channel_capacity(mut self, channel_capacity: usize) -> Self {
-        self.channel_capacity = channel_capacity.max(1);
+    pub fn with_channel_capacity(self, _channel_capacity: usize) -> Self {
         self
     }
 
@@ -227,7 +209,6 @@ impl AsyncProducerBuilder {
             hosts,
             client_id,
             config,
-            channel_capacity,
             native_async,
         } = self;
 
@@ -236,7 +217,6 @@ impl AsyncProducerBuilder {
                 "AsyncProducerBuilder::with_native_async(false) is ignored: producer always uses native async I/O"
             );
         }
-        let _ = channel_capacity;
 
         let client = AsyncKafkaClient::with_client_id_and_security(
             hosts,
@@ -320,9 +300,7 @@ impl AsyncProducer {
         K: AsBytes,
         V: AsBytes,
     {
-        match &self.mode {
-            AsyncProducerMode::Native(native) => native.send_all(records).await,
-        }
+        self.native.send_all(records).await
     }
 
     /// Flushes any pending messages.
@@ -342,17 +320,15 @@ impl AsyncProducer {
 
         let ack_timeout_ms = to_millis_i32(config.ack_timeout)?;
         Ok(Self {
-            mode: AsyncProducerMode::Native(
-                NativeProducer {
-                    client: Mutex::new(client),
-                    state: Mutex::new(NativeProducerState::default()),
-                    required_acks: config.required_acks as i16,
-                    ack_timeout_ms,
-                    compression: config.compression,
-                    correlation: AtomicI32::new(1),
-                }
-                .into(),
-            ),
+            native: Box::new(NativeProducer {
+                session: Mutex::new(ProducerSession {
+                    client,
+                    routing: NativeProducerState::default(),
+                }),
+                required_acks: config.required_acks as i16,
+                ack_timeout_ms,
+                compression: config.compression,
+            }),
         })
     }
 }
@@ -389,63 +365,39 @@ impl NativeProducer {
         let timestamp = i64::try_from(elapsed.as_millis()).map_err(|_| {
             Error::Config("Unix timestamp exceeds Kafka's i64 milliseconds range".into())
         })?;
-        let correlation_id = self.correlation.fetch_add(1, Ordering::Relaxed);
-        let mut client = self.client.lock().await;
-        let mut state = self.state.lock().await;
+        let mut session = self.session.lock().await;
+        let ProducerSession { client, routing } = &mut *session;
         client.ensure_connected().await?;
 
-        let mut brokers: Vec<BrokerRecords<'_>> = Vec::new();
-        let mut broker_indices = HashMap::new();
+        let mut brokers = IndexMap::<String, BrokerRecords<'_>>::new();
         for record in records {
-            let (partition, leader_host) = resolve_partition_and_leader(
-                &mut client,
-                &mut state,
-                record.topic,
-                record.partition,
-                correlation_id,
-            )
-            .await?;
-            let broker_index = match broker_indices.get(leader_host) {
-                Some(&index) => index,
-                None => {
-                    let index = brokers.len();
-                    broker_indices.insert(leader_host.to_owned(), index);
-                    brokers.push(BrokerRecords {
-                        topics: Vec::new(),
-                        topic_indices: HashMap::new(),
-                    });
-                    index
-                }
+            let (partition, leader_host) =
+                resolve_partition_and_leader(client, routing, record.topic, record.partition)
+                    .await?;
+            let broker = match brokers.get_index_of(leader_host) {
+                Some(index) => &mut brokers[index],
+                None => brokers.entry(leader_host.to_owned()).or_default(),
             };
-            add_record_to_broker(&mut brokers[broker_index], partition, record, timestamp)?;
+            add_record_to_broker(broker, partition, record, timestamp)?;
         }
 
         let client_id = StrBytes::from_string(client.client_id().to_owned());
         // Build every record batch before preparing full frames. No Produce
         // connection is obtained until both encoding stages succeed for all brokers.
         let mut requests = Vec::with_capacity(brokers.len());
-        // The index owns each unique host once. Restore first-seen broker order
-        // before moving those host strings into the requests.
-        let mut broker_hosts: Vec<_> = broker_indices.into_iter().collect();
-        broker_hosts.sort_unstable_by_key(|(_, index)| *index);
-        for ((host, index), broker) in broker_hosts.into_iter().zip(brokers) {
-            let request_correlation = if index == 0 {
-                correlation_id
-            } else {
-                self.correlation.fetch_add(1, Ordering::Relaxed)
-            };
+        for (host, broker) in brokers {
             let (header, request) = build_produce_request(
-                request_correlation,
+                client.next_correlation_id(),
                 &client_id,
                 self.required_acks,
                 self.ack_timeout_ms,
                 self.compression,
-                broker.topics,
+                broker,
             )?;
             requests.push((host, header, request));
         }
 
-        send_produce_requests(&mut client, &mut state, requests).await
+        send_produce_requests(client, routing, requests).await
     }
 }
 
@@ -539,33 +491,11 @@ fn add_record_to_broker<'a, K: AsBytes, V: AsBytes>(
     record: &Record<'a, K, V>,
     timestamp: i64,
 ) -> Result<()> {
-    let topic_index = match broker.topic_indices.get(record.topic) {
-        Some(&index) => index,
-        None => {
-            let index = broker.topics.len();
-            broker.topic_indices.insert(record.topic, index);
-            broker.topics.push(TopicRecords {
-                name: record.topic,
-                partitions: Vec::new(),
-                partition_indices: HashMap::new(),
-            });
-            index
-        }
-    };
-    let topic = &mut broker.topics[topic_index];
-    let partition_index = match topic.partition_indices.get(&partition) {
-        Some(&index) => index,
-        None => {
-            let index = topic.partitions.len();
-            topic.partition_indices.insert(partition, index);
-            topic.partitions.push(PartitionRecords {
-                partition,
-                records: Vec::new(),
-            });
-            index
-        }
-    };
-    let records = &mut topic.partitions[partition_index].records;
+    let records = broker
+        .entry(record.topic)
+        .or_default()
+        .entry(partition)
+        .or_default();
     let count = i32::try_from(records.len().saturating_add(1))
         .map_err(|_| Error::Protocol(ProtocolError::Codec))?;
     let offset = count - 1;
@@ -655,19 +585,17 @@ async fn resolve_partition_and_leader<'s>(
     state: &'s mut NativeProducerState,
     topic: &str,
     requested_partition: i32,
-    correlation_id: i32,
 ) -> Result<(i32, &'s str)> {
-    let (partition, leader_id) = 'resolved: {
-        for _ in 0..2 {
-            if let Some(route) = try_resolve_from_cache(state, topic, requested_partition)? {
-                break 'resolved route;
-            }
-
-            refresh_topic_metadata(client, state, topic, correlation_id).await?;
+    let mut route = try_resolve_from_cache(state, topic, requested_partition)?;
+    for _ in 0..2 {
+        if route.is_some() {
+            break;
         }
-
-        return Err(Error::Kafka(KafkaCode::UnknownTopicOrPartition));
-    };
+        let correlation_id = client.next_correlation_id();
+        refresh_topic_metadata(client, state, topic, correlation_id).await?;
+        route = try_resolve_from_cache(state, topic, requested_partition)?;
+    }
+    let (partition, leader_id) = route.ok_or(Error::Kafka(KafkaCode::UnknownTopicOrPartition))?;
     // Borrow the host only after all asynchronous metadata refreshes complete.
     let leader_host = state
         .brokers
@@ -783,7 +711,10 @@ fn checked_topic_metadata(
             return Err(Error::Protocol(ProtocolError::Codec));
         }
         if brokers
-            .insert(id, format!("{}:{}", broker.host, broker.port))
+            .insert(
+                id,
+                rustfs_kafka::client::broker_endpoint(broker.host.as_str(), broker.port),
+            )
             .is_some()
         {
             return Err(Error::Protocol(ProtocolError::Codec));
@@ -807,7 +738,7 @@ fn checked_topic_metadata(
         }
         // Metadata can describe unavailable partitions during an election.
         // Retain healthy routes without sending to errored or unknown leaders.
-        if part.error_code != 0 || leader == -1 || !brokers.contains_key(&leader) {
+        if leader == -1 || !brokers.contains_key(&leader) {
             continue;
         }
         route.partitions.insert(partition, leader);
@@ -873,7 +804,7 @@ fn build_produce_request(
     required_acks: i16,
     timeout_ms: i32,
     compression: Compression,
-    topics: Vec<TopicRecords<'_>>,
+    topics: BrokerRecords<'_>,
 ) -> Result<(RequestHeader, ProduceRequest)> {
     let header = RequestHeader::default()
         .with_client_id(Some(client_id.clone()))
@@ -886,23 +817,21 @@ fn build_produce_request(
         compression: to_kp_compression(compression),
     };
     let mut topic_data = Vec::with_capacity(topics.len());
-    for topic in topics {
-        let mut partition_data = Vec::with_capacity(topic.partitions.len());
-        for partition in topic.partitions {
+    for (topic, partitions) in topics {
+        let mut partition_data = Vec::with_capacity(partitions.len());
+        for (partition, records) in partitions {
             let mut buf = BytesMut::new();
-            RecordBatchEncoder::encode(&mut buf, &partition.records, &options)
+            RecordBatchEncoder::encode(&mut buf, &records, &options)
                 .map_err(|err| map_record_encode_error(&err.to_string()))?;
             partition_data.push(
                 kafka_protocol::messages::produce_request::PartitionProduceData::default()
-                    .with_index(partition.partition)
+                    .with_index(partition)
                     .with_records(Some(buf.freeze())),
             );
         }
         topic_data.push(
             kafka_protocol::messages::produce_request::TopicProduceData::default()
-                .with_name(TopicName::from(StrBytes::from_string(
-                    topic.name.to_owned(),
-                )))
+                .with_name(TopicName::from(StrBytes::from_string(topic.to_owned())))
                 .with_partition_data(partition_data),
         );
     }
@@ -1312,6 +1241,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_uses_the_leader_from_the_final_metadata_refresh() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut metadata_correlations = [0; 2];
+                for (correlation, leaders) in
+                    metadata_correlations.iter_mut().zip([[-1, -1], [0, 0]])
+                {
+                    *correlation = read_metadata_request(&mut socket).await;
+                    write_response(
+                        &mut socket,
+                        *correlation,
+                        &metadata_response(addr, &leaders),
+                        API_VERSION_METADATA,
+                    )
+                    .await;
+                }
+                let correlation = read_produce_request(&mut socket, 0, 1).await;
+                assert_ne!(metadata_correlations[0], metadata_correlations[1]);
+                assert!(!metadata_correlations.contains(&correlation));
+                write_produce_response(&mut socket, correlation, 0, 0).await;
+            });
+            let producer = test_producer(addr, RequiredAcks::One).await;
+            producer.send(&test_record()).await.unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .expect("the final metadata response must be used without replaying Produce");
+    }
+
+    #[tokio::test]
     async fn metadata_with_only_unavailable_leaders_is_valid_and_keeps_round_robin_state() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1399,8 +1361,8 @@ mod tests {
                 let producer = test_producer(addr, required_acks).await;
                 producer.send(&test_record()).await.unwrap();
                 producer.send(&test_record()).await.unwrap();
-                let AsyncProducerMode::Native(native) = &producer.mode;
-                let mut state = native.state.lock().await;
+                let mut session = producer.native.session.lock().await;
+                let state = &mut session.routing;
                 assert_eq!(state.topics["topic-a"].partitions, HashMap::from([(3, 0)]));
                 assert_eq!(state.topics["topic-a"].available_partitions, [3]);
                 assert_eq!(
@@ -1408,15 +1370,12 @@ mod tests {
                     KafkaCode::ReplicaNotAvailable
                 );
                 assert!(matches!(
-                    try_resolve_from_cache(&mut state, "topic-a", 1),
+                    try_resolve_from_cache(state, "topic-a", 1),
                     Err(Error::Kafka(KafkaCode::ReplicaNotAvailable))
                 ));
-                assert_eq!(
-                    try_resolve_from_cache(&mut state, "topic-a", 1).unwrap(),
-                    None
-                );
+                assert_eq!(try_resolve_from_cache(state, "topic-a", 1).unwrap(), None);
                 assert_eq!(state.round_robin["topic-a"], 2);
-                drop(state);
+                drop(session);
                 server.await.unwrap();
             })
             .await
@@ -1811,13 +1770,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_all_empty_batch_does_not_take_locks_or_send_requests() {
+    async fn send_all_empty_batch_does_not_take_the_session_lock_or_send_requests() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let producer = test_producer(addr, RequiredAcks::One).await;
-        let AsyncProducerMode::Native(native) = &producer.mode;
-        let _client_guard = native.client.lock().await;
-        let _state_guard = native.state.lock().await;
+        let _session = producer.native.session.lock().await;
         let records: [Record<'_, &str, &str>; 0] = [];
         tokio::time::timeout(Duration::from_millis(100), producer.send_all(&records))
             .await
@@ -1856,16 +1813,15 @@ mod tests {
                     .with_header("between", "middle")
                     .with_header("trace", "new");
                 {
-                    let AsyncProducerMode::Native(native) = &producer.mode;
-                    let _client_guard = native.client.lock().await;
-                    let state_guard = native.state.lock().await;
+                    let session = producer.native.session.lock().await;
+                    let state_guard = &session.routing;
                     let records = [test_record(), duplicate];
                     let result = tokio::time::timeout(
                         Duration::from_millis(100),
                         producer.send_all(&records),
                     )
                     .await
-                    .expect("complete input validation must precede both locks");
+                    .expect("complete input validation must precede the session lock");
                     assert!(matches!(result, Err(Error::Config(message))
                         if message.contains("codec") && message.contains("duplicate")));
                     assert!(state_guard.topics.is_empty());
@@ -1933,8 +1889,16 @@ mod tests {
             ));
             first_server.await.unwrap();
             second_server.await.unwrap();
-            let AsyncProducerMode::Native(native) = &producer.mode;
-            assert!(!native.state.lock().await.topics.contains_key("topic-a"));
+            assert!(
+                !producer
+                    .native
+                    .session
+                    .lock()
+                    .await
+                    .routing
+                    .topics
+                    .contains_key("topic-a")
+            );
             assert!(
                 tokio::time::timeout(Duration::from_millis(100), third.accept())
                     .await
@@ -1953,10 +1917,7 @@ mod tests {
         let first_host = first.local_addr().unwrap().to_string();
         let second_host = second.local_addr().unwrap().to_string();
         let large_record = Record::from_value("topic-large", vec![7u8; 1 << 20]);
-        let mut broker = BrokerRecords {
-            topics: Vec::new(),
-            topic_indices: HashMap::new(),
-        };
+        let mut broker = BrokerRecords::new();
         add_record_to_broker(&mut broker, 0, &large_record, 0).unwrap();
         let (large_header, mut large_request) = build_produce_request(
             2,
@@ -1964,7 +1925,7 @@ mod tests {
             1,
             1_234,
             Compression::NONE,
-            broker.topics,
+            broker,
         )
         .unwrap();
         let records = large_request.topic_data[0].partition_data[0]
@@ -2238,9 +2199,15 @@ mod tests {
                     .await
                     .unwrap_err();
                 assert!(matches!(error, Error::Protocol(ProtocolError::Codec)));
-                let AsyncProducerMode::Native(native) = &producer.mode;
                 assert_eq!(
-                    native.state.lock().await.topics.contains_key("topic-a"),
+                    producer
+                        .native
+                        .session
+                        .lock()
+                        .await
+                        .routing
+                        .topics
+                        .contains_key("topic-a"),
                     !leader_error
                 );
                 producer
@@ -2312,8 +2279,8 @@ mod tests {
                 Err(Error::Protocol(ProtocolError::Codec))
             ));
             {
-                let AsyncProducerMode::Native(native) = &producer.mode;
-                let state = native.state.lock().await;
+                let session = producer.native.session.lock().await;
+                let state = &session.routing;
                 assert!(!state.topics.contains_key("topic-a"));
                 assert!(!state.topics.contains_key("topic-b"));
                 assert!(state.topics.contains_key("topic-c"));
@@ -2790,10 +2757,7 @@ mod tests {
     }
 
     fn build_test_request(compression: Compression) -> Result<(RequestHeader, ProduceRequest)> {
-        let mut broker = BrokerRecords {
-            topics: Vec::new(),
-            topic_indices: HashMap::new(),
-        };
+        let mut broker = BrokerRecords::new();
         for record in [
             test_record(),
             test_record(),
@@ -2807,7 +2771,7 @@ mod tests {
             1,
             30_000,
             compression,
-            broker.topics,
+            broker,
         )
     }
 }

@@ -81,7 +81,7 @@ fn checked_endpoint(node: i32, host: &str, port: i32) -> Result<String> {
     if node < 0 || host.is_empty() || !(1..=65_535).contains(&port) {
         return Err(Error::Protocol(ProtocolError::Codec));
     }
-    Ok(format!("{host}:{port}"))
+    Ok(rustfs_kafka::client::broker_endpoint(host, port))
 }
 
 fn checked_metadata_routes(
@@ -178,7 +178,6 @@ mod tests {
     use super::super::tests::{checked, reply};
     use super::super::{
         API_VERSION_FETCH, API_VERSION_OFFSET_COMMIT, API_VERSION_OFFSET_FETCH, AsyncConsumer,
-        AsyncConsumerMode,
     };
     use super::*;
 
@@ -367,9 +366,7 @@ mod tests {
     }
 
     fn native(consumer: &mut AsyncConsumer) -> &mut NativeConsumer {
-        match &mut consumer.mode {
-            AsyncConsumerMode::Native(native) => native,
-        }
+        &mut consumer.native
     }
 
     async fn consumer(address: SocketAddr, topics: Vec<String>) -> AsyncConsumer {

@@ -30,7 +30,7 @@ including `PLAIN`, `SCRAM-SHA-256`, and `SCRAM-SHA-512`.
 
 ```toml
 [dependencies]
-rustfs-kafka-async = "1.4.1"
+rustfs-kafka-async = "1.5.0"
 ```
 
 Default builds include gzip, snappy, lz4, and zstd record batch codecs. With
@@ -66,10 +66,11 @@ async fn main() -> rustfs_kafka::Result<()> {
   order and the configured acknowledgement and compression settings. Cross-broker partial failure may leave earlier
   records delivered; retrying the whole batch can duplicate them.
 - Cached producer routes are borrowed; a leader error clears the affected topic route so the next send refreshes
-  metadata. The failed send returns its broker error without an automatic resend.
+  metadata. The failed send returns its broker error without an automatic resend. A leader discovered on the
+  final allowed metadata refresh is used for the current send.
 - Native batches own each distinct broker host once and share the encoded client ID across request headers.
-- Consumers start from committed group offsets, using the configured fallback only when a partition has no
-  committed offset. Metadata refreshes retain existing positions.
+- Consumers require a nonempty group ID and start from committed group offsets, using the configured fallback
+  only when a partition has no committed offset. Metadata refreshes retain existing positions.
 - Failed or cancelled multi-broker polls do not advance offsets for messages that were not returned. A successful
   poll advances in-memory progress; commit after application processing succeeds.
 - Fetch decoding shares the sync implementation, consumes all record batches, and rejects corrupt or unsupported

@@ -61,13 +61,9 @@ struct NativeConsumer {
     observability: NativeConsumerObservability,
 }
 
-enum AsyncConsumerMode {
-    Native(Box<NativeConsumer>),
-}
-
 /// An async Kafka consumer.
 pub struct AsyncConsumer {
-    mode: AsyncConsumerMode,
+    native: Box<NativeConsumer>,
 }
 
 /// Builder for constructing an [`AsyncConsumer`] asynchronously.
@@ -76,7 +72,6 @@ pub struct AsyncConsumerBuilder {
     group: Option<String>,
     topics: Vec<String>,
     security: Option<SecurityConfig>,
-    channel_capacity: usize,
     native_async: bool,
     fallback_offset: FetchOffset,
     native_retry_attempts: usize,
@@ -93,7 +88,6 @@ impl AsyncConsumerBuilder {
             group: None,
             topics: Vec::new(),
             security: None,
-            channel_capacity: 64,
             native_async: true,
             fallback_offset: FetchOffset::Latest,
             native_retry_attempts: DEFAULT_NATIVE_RETRY_ATTEMPTS,
@@ -136,8 +130,7 @@ impl AsyncConsumerBuilder {
         note = "native async consumers no longer use an internal channel; this setting is ignored"
     )]
     #[must_use]
-    pub fn with_channel_capacity(mut self, channel_capacity: usize) -> Self {
-        self.channel_capacity = channel_capacity.max(1);
+    pub fn with_channel_capacity(self, _channel_capacity: usize) -> Self {
         self
     }
 
@@ -187,7 +180,6 @@ impl AsyncConsumerBuilder {
             group,
             topics,
             security,
-            channel_capacity,
             native_async,
             fallback_offset,
             native_retry_attempts,
@@ -195,7 +187,9 @@ impl AsyncConsumerBuilder {
             native_recent_error_limit,
         } = self;
 
-        let group = group.ok_or(Error::Consumer(ConsumerError::UnsetGroupId))?;
+        let group = group
+            .filter(|group| !group.is_empty())
+            .ok_or(Error::Consumer(ConsumerError::UnsetGroupId))?;
         if topics.is_empty() {
             return Err(Error::Consumer(ConsumerError::NoTopicsAssigned));
         }
@@ -205,7 +199,6 @@ impl AsyncConsumerBuilder {
                 "AsyncConsumerBuilder::with_native_async(false) is ignored: consumer always uses native async I/O"
             );
         }
-        let _ = channel_capacity;
         let client = AsyncKafkaClient::with_client_id_and_security(
             hosts,
             "rustfs-kafka-async".to_owned(),
@@ -214,22 +207,13 @@ impl AsyncConsumerBuilder {
         .await?;
 
         Ok(AsyncConsumer {
-            mode: AsyncConsumerMode::Native(Box::new(NativeConsumer {
-                client,
-                group,
-                topics,
+            native: Box::new(NativeConsumer {
                 fallback_offset,
-                offsets: HashMap::new(),
-                dirty_offsets: HashMap::new(),
-                leaders: HashMap::new(),
-                metadata_refresh_needed: false,
-                last_partial_metadata_refresh: None,
-                coordinator: None,
-                correlation: 1,
                 retry_attempts: native_retry_attempts,
                 retry_backoff: native_retry_backoff,
                 observability: NativeConsumerObservability::new(native_recent_error_limit),
-            })),
+                ..NativeConsumer::new(client, group, topics)
+            }),
         })
     }
 }
@@ -267,37 +251,18 @@ impl AsyncConsumer {
             return Err(Error::Consumer(ConsumerError::NoTopicsAssigned));
         }
         Ok(Self {
-            mode: AsyncConsumerMode::Native(Box::new(NativeConsumer {
-                client,
-                group,
-                topics,
-                fallback_offset: FetchOffset::Latest,
-                offsets: HashMap::new(),
-                dirty_offsets: HashMap::new(),
-                leaders: HashMap::new(),
-                metadata_refresh_needed: false,
-                last_partial_metadata_refresh: None,
-                coordinator: None,
-                correlation: 1,
-                retry_attempts: DEFAULT_NATIVE_RETRY_ATTEMPTS,
-                retry_backoff: Duration::from_millis(DEFAULT_NATIVE_RETRY_BACKOFF_MS),
-                observability: NativeConsumerObservability::default(),
-            })),
+            native: Box::new(NativeConsumer::new(client, group, topics)),
         })
     }
 
     /// Polls for new messages and returns fetched message sets.
     pub async fn poll(&mut self) -> Result<MessageSets> {
-        match &mut self.mode {
-            AsyncConsumerMode::Native(native) => native.poll().await,
-        }
+        self.native.poll().await
     }
 
     /// Commits the current consumed offsets.
     pub async fn commit(&mut self) -> Result<()> {
-        match &mut self.mode {
-            AsyncConsumerMode::Native(native) => native.commit().await,
-        }
+        self.native.commit().await
     }
 
     /// Gracefully closes the consumer.
@@ -305,28 +270,41 @@ impl AsyncConsumer {
         Ok(())
     }
 
-    /// Returns native consumer error statistics when running in native mode.
+    /// Returns native consumer error statistics.
     #[must_use]
     pub fn native_error_stats(&self) -> Option<NativeConsumerErrorStats> {
-        match &self.mode {
-            AsyncConsumerMode::Native(native) => Some(native.error_stats()),
-        }
+        Some(self.native.error_stats())
     }
 
     /// Resets native consumer error statistics.
     ///
-    /// Returns `true` when reset was performed (native mode), otherwise `false`.
+    /// Returns `true` after resetting the statistics.
     pub fn reset_native_error_stats(&mut self) -> bool {
-        match &mut self.mode {
-            AsyncConsumerMode::Native(native) => {
-                native.reset_error_stats();
-                true
-            }
-        }
+        self.native.reset_error_stats();
+        true
     }
 }
 
 impl NativeConsumer {
+    fn new(client: AsyncKafkaClient, group: String, topics: Vec<String>) -> Self {
+        Self {
+            client,
+            group,
+            topics,
+            fallback_offset: FetchOffset::Latest,
+            offsets: HashMap::new(),
+            dirty_offsets: HashMap::new(),
+            leaders: HashMap::new(),
+            metadata_refresh_needed: false,
+            last_partial_metadata_refresh: None,
+            coordinator: None,
+            correlation: 1,
+            retry_attempts: DEFAULT_NATIVE_RETRY_ATTEMPTS,
+            retry_backoff: Duration::from_millis(DEFAULT_NATIVE_RETRY_BACKOFF_MS),
+            observability: NativeConsumerObservability::default(),
+        }
+    }
+
     async fn poll(&mut self) -> Result<MessageSets> {
         for attempt in 1..=self.retry_attempts {
             match self.poll_once().await {
@@ -2034,9 +2012,7 @@ mod tests {
     }
 
     fn native_consumer(consumer: &mut AsyncConsumer) -> &mut NativeConsumer {
-        match &mut consumer.mode {
-            AsyncConsumerMode::Native(native) => native,
-        }
+        &mut consumer.native
     }
 
     async fn assert_start_offset(
@@ -3466,6 +3442,20 @@ mod tests {
             .with_topic("t".to_owned())
             .build()
             .await;
+        assert!(matches!(
+            result,
+            Err(Error::Consumer(ConsumerError::UnsetGroupId))
+        ));
+    }
+
+    #[tokio::test]
+    async fn from_hosts_rejects_empty_group_before_connecting() {
+        let result = AsyncConsumer::from_hosts(
+            vec!["127.0.0.1:1".to_owned()],
+            String::new(),
+            vec!["test-topic".to_owned()],
+        )
+        .await;
         assert!(matches!(
             result,
             Err(Error::Consumer(ConsumerError::UnsetGroupId))

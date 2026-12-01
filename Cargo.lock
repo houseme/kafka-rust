@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-kafka"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1062,11 +1062,12 @@ dependencies = [
 
 [[package]]
 name = "rustfs-kafka-async"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "base64",
  "bytes",
  "hmac",
+ "indexmap",
  "kafka-protocol",
  "metrics",
  "pbkdf2",

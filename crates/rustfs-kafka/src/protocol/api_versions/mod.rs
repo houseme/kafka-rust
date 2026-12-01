@@ -1,8 +1,7 @@
 //! API version negotiation via Kafka's `ApiVersionsRequest` (API key 18).
 //!
-//! Infrastructure for negotiating API versions with Kafka brokers. Currently
-//! used during metadata requests; full per-request version negotiation will
-//! be wired up in a future release.
+//! Version ranges discovered during metadata loading or explicit probes.
+//! Cached ranges apply to requests that negotiate their wire version.
 
 pub mod api_keys;
 mod resolver;
@@ -12,7 +11,7 @@ pub use resolver::*;
 
 use std::collections::HashMap;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, KafkaCode, Result};
 use crate::protocol::create_topics::API_VERSION_CREATE_TOPICS;
 use crate::protocol::delete_topics::API_VERSION_DELETE_TOPICS;
 use crate::protocol::{
@@ -87,10 +86,8 @@ pub struct BrokerApiVersions {
 }
 
 impl BrokerApiVersions {
-    /// Create from the parsed `ApiVersions` response.
-    fn from_response(resp: kafka_protocol::messages::ApiVersionsResponse) -> BrokerApiVersions {
-        let response = convert_api_versions_response(resp);
-        BrokerApiVersions::from_api_versions(&response.api_keys)
+    fn from_response(response: kafka_protocol::messages::ApiVersionsResponse) -> Self {
+        Self::from_api_versions(&convert_api_versions_response(response).api_keys)
     }
 
     pub(crate) fn from_api_versions(api_versions: &[BrokerApiVersion]) -> BrokerApiVersions {
@@ -143,8 +140,13 @@ pub fn fetch_api_versions(
     correlation_id: i32,
     client_id: &str,
 ) -> Result<BrokerApiVersions> {
-    let kp_resp = fetch_api_versions_response_raw(conn, correlation_id, client_id)?;
-    let result = BrokerApiVersions::from_response(kp_resp);
+    let response = fetch_api_versions_response_raw(conn, correlation_id, client_id)?;
+    if response.error_code != 0 {
+        return Err(Error::Kafka(
+            KafkaCode::from_protocol(response.error_code).unwrap_or(KafkaCode::Unknown),
+        ));
+    }
+    let result = BrokerApiVersions::from_response(response);
     info!("Negotiated API versions: {:?}", result);
     Ok(result)
 }

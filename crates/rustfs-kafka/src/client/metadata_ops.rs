@@ -432,6 +432,41 @@ mod tests {
     }
 
     #[test]
+    fn rejected_api_versions_probe_keeps_metadata_bootstrap_usable_and_leaves_cache_empty() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            for _ in 0..2 {
+                let (header, _) =
+                    read_protocol_request::<ApiVersionsRequest>(&mut stream, ApiKey::ApiVersions);
+                write_protocol_response(
+                    &mut stream,
+                    &header,
+                    &ApiVersionsResponse::default()
+                        .with_error_code(KafkaCode::UnsupportedVersion as i16),
+                );
+            }
+            reply_metadata(&mut stream, &metadata_response(&[(1, address)], &[0]));
+        });
+        let host = address.to_string();
+        let mut client = KafkaClient::builder()
+            .with_hosts(vec![host.clone()])
+            .with_conn_rw_timeout(3)
+            .build();
+
+        let response = client.fetch_api_versions().unwrap();
+        assert_eq!(response.error_code, KafkaCode::UnsupportedVersion as i16);
+        assert!(!client.api_versions.contains(&host));
+        client.load_metadata_all().unwrap();
+        assert!(!client.api_versions.contains(&host));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn same_node_find_coordinator_routes_the_next_rpc_to_its_new_endpoint() {
         let old_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let old_address = old_listener.local_addr().unwrap();

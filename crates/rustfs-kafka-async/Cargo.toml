@@ -20,6 +20,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 rustfs-kafka = { workspace = true, features = ["security"] }
 bytes.workspace = true
+indexmap.workspace = true
 kafka-protocol.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "rt", "macros", "fs"] }
 tokio-rustls.workspace = true

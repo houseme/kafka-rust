@@ -2,6 +2,25 @@
 //!
 //! This module is _not_ exposed to the public directly.
 
+/// Formats a Kafka-advertised hostname and port as a socket address.
+#[must_use]
+pub fn broker_endpoint(host: &str, port: i32) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// Returns the hostname or IP address from a broker connection target.
+#[must_use]
+pub fn broker_tls_host(endpoint: &str) -> &str {
+    let host = endpoint.rsplit_once(':').map_or(endpoint, |(host, _)| host);
+    host.strip_prefix('[')
+        .and_then(|address| address.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 /// A retrieved offset for a particular partition in the context of an
 /// already known topic.
 #[derive(Debug, Hash, PartialEq, Eq)]
@@ -27,6 +46,19 @@ pub struct TimestampedPartitionOffset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broker_endpoints_preserve_dns_ipv4_and_ipv6_tls_names() {
+        for (advertised, endpoint, tls_host) in [
+            ("broker", "broker:9092", "broker"),
+            ("127.0.0.1", "127.0.0.1:9092", "127.0.0.1"),
+            ("::1", "[::1]:9092", "::1"),
+            ("[::1]", "[::1]:9092", "::1"),
+        ] {
+            assert_eq!(broker_endpoint(advertised, 9092), endpoint);
+            assert_eq!(broker_tls_host(endpoint), tls_host);
+        }
+    }
 
     #[test]
     fn test_partition_offset_construction() {

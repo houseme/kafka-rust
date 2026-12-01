@@ -30,12 +30,12 @@ use crate::wire::{encode_kp_request, get_kp_response};
 
 /// An async Kafka client for bootstrap and connection management.
 ///
-/// This lightweight client manages a pool of [`AsyncConnection`]s and is
+/// This lightweight client manages a pool of broker connections and is
 /// intended to be used by other async wrappers (producer/consumer) to obtain
 /// connections to brokers without imposing `Sync`/`'static` constraints on the
 /// higher-level code. It will attempt to connect to the provided bootstrap
 /// hosts on creation (unless the host list is empty), but will not continuously
-/// maintain metadata — callers can use [`ensure_connected`] to trigger a
+/// maintain metadata. Callers can use [`Self::ensure_connected`] to trigger a
 /// reconnection to bootstrap hosts when necessary.
 pub struct AsyncKafkaClient {
     pool: AsyncConnectionPool,
@@ -60,10 +60,9 @@ impl AsyncKafkaClient {
 
     /// Creates a new async client with a specific client ID.
     ///
-    /// Attempts to connect to the provided `hosts` in order until a
-    /// connection succeeds. If no hosts are reachable and the `hosts` list is
-    /// non-empty, an error `Error::Connection(ConnectionError::NoHostReachable)`
-    /// is returned.
+    /// Connects to the provided `hosts` concurrently and keeps the first
+    /// successful connection. A nonempty list of unreachable hosts returns
+    /// `Error::Connection(ConnectionError::NoHostReachable)`.
     pub async fn with_client_id(hosts: Vec<String>, client_id: String) -> Result<Self> {
         Self::with_client_id_and_security(hosts, client_id, None).await
     }
@@ -116,10 +115,8 @@ impl AsyncKafkaClient {
 
     /// Gets (or creates) a mutable reference to a connection for `host`.
     ///
-    /// If a connection for `host` does not yet exist, the underlying
-    /// [`AsyncConnection::connect`] is attempted and the connection is stored in
-    /// the internal pool. The returned reference is tied to the mutable
-    /// borrow of `self` and therefore short-lived.
+    /// Opens and stores a new connection when the pool has no reusable stream
+    /// for `host`. The returned reference is tied to the mutable borrow of `self`.
     pub async fn get_connection(&mut self, host: &str) -> Result<&mut AsyncConnection> {
         self.pool.get(host).await
     }
@@ -163,7 +160,7 @@ impl AsyncKafkaClient {
         Ok(())
     }
 
-    fn next_correlation_id(&mut self) -> i32 {
+    pub(crate) fn next_correlation_id(&mut self) -> i32 {
         self.correlation = (self.correlation + 1) % (1i32 << 30);
         self.correlation
     }
@@ -351,8 +348,9 @@ impl AsyncKafkaClient {
     /// Fetches Kafka API version ranges advertised by a broker.
     ///
     /// This async convenience API uses the same raw generated protocol path as
-    /// [`send_raw_protocol_request`] and converts the response into the public
+    /// [`Self::send_raw_protocol_request`] and converts the response into the public
     /// `rustfs-kafka` response shape.
+    /// A successful broker response refreshes the responding broker's version cache.
     ///
     /// # Errors
     ///
@@ -377,8 +375,10 @@ impl AsyncKafkaClient {
             .await?;
         let host = host.ok_or(Error::Protocol(ProtocolError::Codec))?;
         let response = convert_api_versions_response(response);
-        self.api_versions
-            .insert_api_versions(host, &response.api_keys);
+        if response.error_code == 0 {
+            self.api_versions
+                .insert_api_versions(host, &response.api_keys);
+        }
         Ok(response)
     }
 
@@ -1316,54 +1316,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_api_versions_populates_version_cache() {
+    async fn fetch_api_versions_caches_success_and_preserves_it_after_rejection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let api_key = ApiKey::CreateTopics as i16;
+        let unsupported = rustfs_kafka::error::KafkaCode::UnsupportedVersion as i16;
 
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut size_buf = [0u8; 4];
-            socket.read_exact(&mut size_buf).await.unwrap();
-            let size = i32::from_be_bytes(size_buf);
-            let mut frame = vec![0; usize::try_from(size).unwrap()];
-            socket.read_exact(&mut frame).await.unwrap();
-
-            let mut bytes = bytes::Bytes::from(frame);
-            let header =
-                RequestHeader::decode(&mut bytes, ApiVersionsRequest::header_version(0)).unwrap();
-            assert_eq!(header.request_api_key, ApiKey::ApiVersions as i16);
-            assert_eq!(header.request_api_version, 0);
-            assert_eq!(header.correlation_id, 1);
-
-            let mut response_frame = Vec::new();
-            response_frame.extend_from_slice(&1i32.to_be_bytes());
-            response_frame.extend_from_slice(&0i16.to_be_bytes());
-            response_frame.extend_from_slice(&1i32.to_be_bytes());
-            response_frame.extend_from_slice(&(ApiKey::CreateTopics as i16).to_be_bytes());
-            response_frame.extend_from_slice(&0i16.to_be_bytes());
-            response_frame.extend_from_slice(&1i16.to_be_bytes());
-
-            let total_len = i32::try_from(response_frame.len()).unwrap();
-            socket.write_all(&total_len.to_be_bytes()).await.unwrap();
-            socket.write_all(&response_frame).await.unwrap();
+            for (error_code, max_version) in [(0, 1), (unsupported, 0)] {
+                let (header, _) = read_probe_request::<ApiVersionsRequest>(
+                    &mut socket,
+                    ApiKey::ApiVersions as i16,
+                    0,
+                )
+                .await;
+                let response = ApiVersionsResponse::default()
+                    .with_error_code(error_code)
+                    .with_api_keys(vec![
+                        kafka_protocol::messages::api_versions_response::ApiVersion::default()
+                            .with_api_key(api_key)
+                            .with_min_version(0)
+                            .with_max_version(max_version),
+                    ]);
+                write_probe_response(&mut socket, &header, &response, None).await;
+            }
         });
 
-        let mut client = AsyncKafkaClient::with_client_id(
-            vec![addr.to_string()],
-            "async-version-cache-test".to_owned(),
-        )
-        .await
-        .unwrap();
-
-        let response = client.fetch_api_versions().await.unwrap();
-
+        let mut client = failover_client(vec![host.clone()]).await;
+        for error_code in [0, unsupported] {
+            let response = client.fetch_api_versions().await.unwrap();
+            assert_eq!(response.error_code, error_code);
+            assert_eq!(response.api_keys[0].api_key, api_key);
+            assert_eq!(client.resolved_api_version(&host, api_key), 1);
+        }
         server.await.unwrap();
-        assert_eq!(response.api_keys.len(), 1);
-        assert_eq!(response.api_keys[0].api_key, ApiKey::CreateTopics as i16);
-        assert_eq!(
-            client.resolved_api_version(&addr.to_string(), ApiKey::CreateTopics as i16),
-            1
-        );
     }
 
     #[tokio::test]

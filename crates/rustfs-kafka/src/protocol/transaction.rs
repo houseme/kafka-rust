@@ -105,13 +105,10 @@ pub(crate) fn fetch_transaction_coordinator(
         let _ = conn.shutdown();
         return Err(Error::codec());
     }
-    // IPv6 addresses must remain valid host:port connection targets.
-    let host = response.host.as_str();
-    Ok(if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{}", response.port)
-    } else {
-        format!("{host}:{}", response.port)
-    })
+    Ok(crate::utils::broker_endpoint(
+        response.host.as_str(),
+        response.port,
+    ))
 }
 
 /// Parsed response from an `EndTxn` request.

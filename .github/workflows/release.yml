@@ -33,62 +33,50 @@ jobs:
       is_dry_run: ${{ steps.version.outputs.is_dry_run }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-tags: true
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          IS_DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
-            TAG="v${VERSION}"
-          elif [ -n "${GITHUB_REF_NAME}" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            VERSION="${TAG#v}"
-          else
-            echo "::error::No version provided. Use workflow_dispatch input or push a v* tag."
+          VERSION="${INPUT_VERSION:-}"
+          if [[ -z "$VERSION" && "$GITHUB_REF_NAME" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Provide a release version such as 1.5.0 or push a matching v* tag."
             exit 1
           fi
-
+          TAG="v${VERSION}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "$TAG" ]]; then
+            echo "::error::The requested release version does not match the checked-out tag."
+            exit 1
+          fi
+          if tag_commit=$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}") &&
+             [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::The release tag already points to a different commit."
+            exit 1
+          fi
           {
             echo "version=${VERSION}"
             echo "tag=${TAG}"
-            echo "is_dry_run=${{ inputs.dry_run || false }}"
+            echo "is_dry_run=${IS_DRY_RUN}"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Releasing version: ${VERSION} (tag: ${TAG})"
-
       - name: Verify version consistency
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          EXPECTED="${{ steps.version.outputs.version }}"
-          cargo metadata --no-deps --format-version 1 > /tmp/metadata.json
-          python3 - "${EXPECTED}" <<'PY'
-          import json
-          import sys
-
-          expected = sys.argv[1]
-          expected_packages = {"rustfs-kafka", "rustfs-kafka-async"}
-
-          with open("/tmp/metadata.json", encoding="utf-8") as f:
-              metadata = json.load(f)
-
-          versions = {
-              package["name"]: package["version"]
-              for package in metadata["packages"]
-              if package["name"] in expected_packages
-          }
-
-          missing = expected_packages - set(versions)
-          if missing:
-              raise SystemExit(f"missing package metadata for: {', '.join(sorted(missing))}")
-
-          mismatched = {name: version for name, version in versions.items() if version != expected}
-          if mismatched:
-              details = ", ".join(f"{name}={version}" for name, version in sorted(mismatched.items()))
-              raise SystemExit(f"version mismatch; expected {expected}, got {details}")
-
-          print(f"Version OK: {expected}")
-          PY
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq --exit-status --arg version "$RELEASE_VERSION" '
+              ([.packages[] | select(.name == "rustfs-kafka" or .name == "rustfs-kafka-async")]) as $crates
+              | ($crates | length == 2) and ($crates | all(.version == $version))
+            '
 
   test:
     name: Test (${{ matrix.os }})
@@ -145,6 +133,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      - name: Verify both crate packages
+        run: cargo package --workspace
+
   publish:
     name: Publish to crates.io
     needs: [prepare, test, lint]
@@ -189,83 +180,35 @@ jobs:
         run: |
           set -euo pipefail
 
-          python3 <<'PY'
-          import os
-          import re
-          import subprocess
-          from pathlib import Path
+          previous_tag=$(git describe --tags --abbrev=0 "${RELEASE_TAG}^" 2>/dev/null ||
+            git describe --tags --abbrev=0 'HEAD^' 2>/dev/null || true)
+          release_body=$(awk -v heading="## [${RELEASE_VERSION}]" '
+            index($0, heading) == 1 { section = 1; next }
+            section && (/^## \[/ || /^\[[^]]+\]:/) { exit }
+            section && (NF || started) { print; started = 1 }
+          ' CHANGELOG.md)
+          if [[ -z "$release_body" ]]; then
+            if [[ -n "$previous_tag" ]]; then
+              commits=$(git log --pretty='format:- %s (%h)' --no-merges "${previous_tag}..HEAD")
+              release_body=$(printf '### Changes\n\n%s' "${commits:-- No user-facing changes recorded.}")
+            elif [[ "$RELEASE_VERSION" == "0.1.0" ]]; then
+              release_body=$'### Changes\n\nInitial release.'
+            else
+              echo "::error::Release notes and a previous tag are both missing."
+              exit 1
+            fi
+          fi
 
-          release_version = os.environ["RELEASE_VERSION"]
-          release_tag = os.environ["RELEASE_TAG"]
-          repository = os.environ["REPOSITORY"]
-
-          def git_output(*args: str) -> str:
-              result = subprocess.run(
-                  ["git", *args],
-                  check=False,
-                  stdout=subprocess.PIPE,
-                  stderr=subprocess.DEVNULL,
-                  text=True,
-              )
-              return result.stdout.strip()
-
-          def previous_tag() -> str:
-              previous = git_output("describe", "--tags", "--abbrev=0", f"{release_tag}^")
-              if previous:
-                  return previous
-              return git_output("describe", "--tags", "--abbrev=0", "HEAD^")
-
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          section_pattern = re.compile(
-              rf"^## \[{re.escape(release_version)}\][^\n]*\n"
-              rf"(?P<body>.*?)(?=^## \[|^\[[^\]]+\]:\s|\Z)",
-              re.MULTILINE | re.DOTALL,
-          )
-          section_match = section_pattern.search(changelog)
-          release_body = section_match.group("body").strip() if section_match else ""
-
-          prev_tag = previous_tag()
-          if not release_body:
-              if prev_tag:
-                  commits = git_output(
-                      "log",
-                      "--pretty=format:- %s (%h)",
-                      f"{prev_tag}..HEAD",
-                      "--no-merges",
-                  )
-                  release_body = "### Changes\n\n" + (commits or "- No user-facing changes recorded.")
-              else:
-                  if release_version != "0.1.0":
-                      raise SystemExit(
-                          "refusing to emit Initial release for a non-initial version; "
-                          "check checkout tag history and CHANGELOG.md"
-                      )
-                  release_body = "### Changes\n\nInitial release."
-
-          notes = [
-              f"## kafka-rust v{release_version}",
-              "",
-              "Rust client libraries for Apache Kafka.",
-              "",
-              release_body,
-              "",
-              "### Installation",
-              "",
-              "```toml",
-              "[dependencies]",
-              f'rustfs-kafka = "{release_version}"',
-              f'rustfs-kafka-async = "{release_version}"',
-              "```",
-          ]
-
-          if prev_tag:
-              compare_url = f"https://github.com/{repository}/compare/{prev_tag}...{release_tag}"
-              notes.extend(["", f"**Full Changelog**: [{prev_tag}...{release_tag}]({compare_url})"])
-
-          Path("/tmp/release-notes.md").write_text("\n".join(notes).rstrip() + "\n", encoding="utf-8")
-          print(f"Release notes generated for {release_tag}; previous tag: {prev_tag or '<none>'}")
-          PY
-
+          {
+            printf '## kafka-rust v%s\n\nRust client libraries for Apache Kafka.\n\n' "$RELEASE_VERSION"
+            printf '%s\n\n### Installation\n\n' "$release_body"
+            printf '\x60\x60\x60toml\n[dependencies]\nrustfs-kafka = "%s"\nrustfs-kafka-async = "%s"\n\x60\x60\x60\n' \
+              "$RELEASE_VERSION" "$RELEASE_VERSION"
+            if [[ -n "$previous_tag" ]]; then
+              printf '\n**Full Changelog**: [%s...%s](https://github.com/%s/compare/%s...%s)\n' \
+                "$previous_tag" "$RELEASE_TAG" "$REPOSITORY" "$previous_tag" "$RELEASE_TAG"
+            fi
+          } > /tmp/release-notes.md
           cat /tmp/release-notes.md
 
       - name: Validate release notes
@@ -288,6 +231,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: v${{ needs.prepare.outputs.version }}
           body_path: /tmp/release-notes.md
           draft: false
@@ -309,6 +253,7 @@ jobs:
             echo "- Tag: \`${{ needs.prepare.outputs.tag }}\`"
             echo "- Tests: passed"
             echo "- Lint: passed"
+            echo "- Crate packages: verified"
             echo ""
             echo "To publish for real, re-run with dry_run unchecked."
           } >> "$GITHUB_STEP_SUMMARY"

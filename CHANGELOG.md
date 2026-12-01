@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-02
+
+### Fixed
+
+- Async producers use the leader from the last metadata refresh within the routing retry budget, allowing the same send to proceed when a leader becomes available.
+- Async consumer construction rejects an empty group ID before connecting, consistently across the builder and client-based constructors.
+- Sync and async metadata and coordinator routing preserve IPv6 broker addresses, including TLS server names.
+- Sync and async clients cache version ranges only from successful ApiVersions responses.
+- The release workflow validates the requested version and ties manually created release tags to the commit that passed validation.
+
+### Changed
+
+- Async producers use one lock for the connection pool and routing state and group outgoing batches in first-seen broker, topic, and partition order.
+- Simplified native async producer and consumer construction while retaining deprecated builder methods for source compatibility.
+- Updated workspace dependencies, including metrics 0.25 and SHA-2 0.11.3. Applications collecting Kafka metrics should use a metrics 0.25 recorder.
+
 ## [1.4.1] - 2026-11-04
 
 ### Fixed

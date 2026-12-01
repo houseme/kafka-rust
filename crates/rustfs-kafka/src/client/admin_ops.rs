@@ -39,8 +39,8 @@ use super::{
 impl KafkaClient {
     /// Fetches the Kafka API version ranges advertised by a broker.
     ///
-    /// The request is attempted against configured brokers until one succeeds. On success,
-    /// the client's internal version cache is refreshed for the responding broker.
+    /// Returns the first decoded response, including any broker error code.
+    /// A successful broker response refreshes the responding broker's version cache.
     ///
     /// # Errors
     ///
@@ -66,7 +66,9 @@ impl KafkaClient {
                 &self.config.client_id,
             ) {
                 Ok(resp) => {
-                    self.api_versions.insert_api_versions(host, &resp.api_keys);
+                    if resp.error_code == 0 {
+                        self.api_versions.insert_api_versions(host, &resp.api_keys);
+                    }
                     return Ok(resp);
                 }
                 Err(e) => last_err = Some(e.with_broker_context(&host, "ApiVersions")),

@@ -362,7 +362,7 @@ impl ClientState {
         // ~ now add new brokers or updated existing ones while
         // keeping the above 'broker' index up-to-date
         for broker in &md.brokers {
-            let broker_host = format!("{}:{}", broker.host, broker.port);
+            let broker_host = crate::utils::broker_endpoint(&broker.host, broker.port);
             match brokers.entry(broker.node_id) {
                 Entry::Occupied(e) => {
                     // ~ verify our information of the already tracked
@@ -425,7 +425,7 @@ impl ClientState {
             group, gc
         );
 
-        let group_host = format!("{}:{}", gc.host, gc.port);
+        let group_host = crate::utils::broker_endpoint(&gc.host, gc.port);
         let broker_ref = if let Some(index) = self
             .brokers
             .iter()

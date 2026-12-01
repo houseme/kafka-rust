@@ -20,8 +20,7 @@ fn topic() -> TopicName {
 }
 
 fn native(consumer: &mut AsyncConsumer) -> &mut NativeConsumer {
-    let AsyncConsumerMode::Native(native) = &mut consumer.mode;
-    native
+    &mut consumer.native
 }
 
 async fn consumer(hosts: Vec<String>) -> AsyncConsumer {

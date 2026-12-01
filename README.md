@@ -13,14 +13,14 @@ Fork project: forked from [kafka-rust](https://github.com/kafka-rust/kafka-rust)
 - `rustfs-kafka`: synchronous client/producer/consumer/admin APIs.
 - `rustfs-kafka-async`: async wrapper crate based on tokio.
 
-Current release target: `1.4.1`.
+Current release target: `1.5.0`.
 
 ## Crates
 
 ```toml
 [dependencies]
-rustfs-kafka = "1.4.1"
-rustfs-kafka-async = "1.4.1"
+rustfs-kafka = "1.5.0"
+rustfs-kafka-async = "1.5.0"
 ```
 
 ## Core Features
@@ -68,15 +68,18 @@ only the codecs you need, for example `features = ["security", "gzip"]`.
 ## Runtime Behavior
 
 - Sync request frames are written completely and flushed before waiting for a response.
+- Both clients support bracketed IPv6 bootstrap endpoints and IPv6 broker addresses returned by metadata and coordinator discovery.
 - Fetch responses decode every record batch in each partition; Produce batches use contiguous relative offsets.
 - Sync consumers honor `pause`/`resume` in regular and retry fetches. Committed offsets at the earliest retained
   position remain valid. Failed polls preserve fetch progress and outstanding retries.
 - Async consumers initialize from committed offsets, then use the configured fallback for partitions without a
   committed position. A failed or cancelled multi-broker poll does not advance progress for unreturned messages.
+- Async consumer builders require a nonempty group ID.
 - Sticky partitioning maintains separate state per topic and reselects when a partition becomes unavailable.
 - Producer builders preserve TLS, client ID, and other configuration when a custom partitioner is selected; remaining options and client accessors stay available afterward.
 - Async producers borrow cached partition routes. A broker leader error invalidates the affected topic route;
-  the next send refreshes metadata and the failed send returns its original error.
+  the next send refreshes metadata and the failed send returns its original error. A leader discovered on the
+  final allowed metadata refresh is used for the current send.
 - `AsyncProducer::send_all` batches records by broker, topic, and partition, sending one Produce request per broker.
   It preserves partition order and supports the same compression and acknowledgement settings as `send`.
 - Batch producers retain unconfirmed records after failed flushes and retire only uniquely confirmed partitions.

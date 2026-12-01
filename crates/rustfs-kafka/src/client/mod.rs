@@ -85,6 +85,9 @@ pub(crate) use internals::KafkaClientInternals;
 pub use reexports::*;
 pub use types::*;
 
+#[doc(hidden)]
+pub use crate::utils::{broker_endpoint, broker_tls_host};
+
 /// Owned fetch response types and conversion helper for the kafka-protocol adapter.
 /// These types own their data (no lifetimes) and are returned by
 /// `KafkaClient::fetch_messages_kp`.

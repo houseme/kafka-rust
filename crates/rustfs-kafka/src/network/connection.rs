@@ -477,10 +477,7 @@ impl KafkaConnection {
             .map(SecurityConfig::tls_config)
         {
             Some(config) => {
-                let domain = match host.rfind(':') {
-                    None => host,
-                    Some(i) => &host[..i],
-                };
+                let domain = crate::utils::broker_tls_host(host);
                 let connector = RustlsConnector::new(config)?;
                 let tls_stream = connector.connect(domain, tcp_stream)?;
                 KafkaStream::Tls(tls_stream)

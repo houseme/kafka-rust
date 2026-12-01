@@ -16,7 +16,7 @@ use rustfs_kafka::client::fetch_kp::{
 };
 use rustfs_kafka::error::Result;
 
-use super::{AsyncConsumer, AsyncConsumerMode, FETCH_PARTITION_MAX_BYTES, NativeConsumer};
+use super::{AsyncConsumer, FETCH_PARTITION_MAX_BYTES, NativeConsumer};
 use crate::AsyncKafkaClient;
 
 const WARMUP: usize = 256;
@@ -45,8 +45,7 @@ fn progress_fixture(
         let consumer = AsyncConsumer::from_client(client, "bench-group".to_owned(), topics.clone())
             .await
             .unwrap();
-        let AsyncConsumerMode::Native(native) = consumer.mode;
-        native
+        consumer.native
     });
     let mut keys = Vec::with_capacity(topic_count * partitions_per_topic);
     let records = benchmark_record_batch();

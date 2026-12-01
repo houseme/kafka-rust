@@ -119,15 +119,17 @@ impl AsyncConnection {
         configure_tcp_stream(&tcp_stream).map_err(to_io_connection_error)?;
 
         let mut stream = if let Some(security) = security.filter(|config| config.tls_enabled()) {
-            let domain = host.split(':').next().unwrap_or(host).to_owned();
+            let domain = rustfs_kafka::client::broker_tls_host(host);
             let tls_config = build_tls_config(security.tls_config()).await?;
             let connector = TlsConnector::from(tls_config);
-            let server_name = ServerName::try_from(domain).map_err(|_| {
-                Error::Connection(ConnectionError::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid DNS name",
-                )))
-            })?;
+            let server_name = ServerName::try_from(domain)
+                .map_err(|_| {
+                    Error::Connection(ConnectionError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid DNS name",
+                    )))
+                })?
+                .to_owned();
             let tls = connector
                 .connect(server_name, tcp_stream)
                 .await
