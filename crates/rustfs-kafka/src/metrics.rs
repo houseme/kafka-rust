@@ -1,8 +1,7 @@
 //! Internal metrics definitions for rustfs-kafka.
 //!
 //! This module is only available when the `metrics` feature is enabled.
-//! Use a compatible metrics exporter (e.g., `metrics-exporter-prometheus`)
-//! to collect and expose these metrics.
+//! To collect these metrics, install a recorder backed by `metrics` 0.25 in your application.
 
 use metrics::{counter, gauge, histogram};
 

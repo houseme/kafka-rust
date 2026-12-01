@@ -707,9 +707,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "metrics"
-version = "0.24.6"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
+checksum = "ddbb68b0f5966fd46a635378ab73f7b65b2023f4e8b2d9cb85bc4c2cc186b395"
 dependencies = [
  "portable-atomic",
  "rapidhash",
