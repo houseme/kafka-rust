@@ -27,3 +27,15 @@ updates:
       dependencies:
         patterns:
           - "*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      timezone: "Asia/Shanghai"
+      time: "08:00"
+    groups:
+      workflow-actions:
+        patterns:
+          - "*"
