@@ -27,36 +27,36 @@ redundant_clone = "warn"
 [workspace.dependencies]
 rustfs-kafka = { path = "crates/rustfs-kafka", version = "1.5.0", default-features = false }
 # Core dependencies
-socket2 = "0.6.5"
+socket2 = "0.6.7"
 fnv = "1.0.7"
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash32", "std"] }
 bytes = "1.12.2"
-kafka-protocol = { version = "0.18.0", default-features = false, features = ["client"] }
-indexmap = "2.14.2"
+kafka-protocol = { version = "0.19.0", default-features = false, features = ["client"] }
+indexmap = "2.15.0"
 thiserror = "2.0.21"
-tracing = "0.1.44"
+tracing = "0.1.45"
 uuid = "1.29.3"
 
 # Optional dependencies (made optional in consuming crates via dep: syntax)
-rustls = { version = "0.23.46", default-features = false, features = ["logging", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["logging", "std", "tls12"] }
 webpki-roots = "1.0.12"
 
 # Optional: metrics
-metrics = "0.25.0"
+metrics = "0.25.1"
 base64 = "0.23.1"
 hmac = "0.13.0"
 sha2 = "0.11.3"
 pbkdf2 = "0.13.0"
 
 # Async runtime
-tokio = "1.54.1"
+tokio = "1.54.2"
 tokio-rustls = "0.26.6"
 
 # Dev dependencies
-ctor = "1.0.14"
+ctor = "1.0.15"
 getopts = "0.2.24"
 tracing-subscriber = "0.3"
-rand = "0.10.4"
+rand = "0.10.5"
 anyhow = "1.0.105"
 proptest = "1.12.0"
 criterion = { version = "0.8.2", features = ["html_reports"] }

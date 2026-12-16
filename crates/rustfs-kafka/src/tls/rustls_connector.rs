@@ -130,6 +130,10 @@ impl RustlsConnector {
         let provider = {
             #[cfg(feature = "security-ring")]
             {
+                #[expect(
+                    deprecated,
+                    reason = "security-ring explicitly selects ring for builds without aws-lc-rs"
+                )]
                 rustls::crypto::ring::default_provider()
             }
             #[cfg(not(feature = "security-ring"))]

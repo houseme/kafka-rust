@@ -385,7 +385,7 @@ mod tests {
             KpApiKey::WriteTxnMarkers,
             API_VERSION_WRITE_TXN_MARKERS,
             1,
-            1,
+            2,
         ),
         (api_key::VOTE, KpApiKey::Vote, API_VERSION_VOTE, 0, 2),
         (
@@ -435,7 +435,7 @@ mod tests {
             KpApiKey::BrokerHeartbeat,
             API_VERSION_BROKER_HEARTBEAT,
             0,
-            1,
+            2,
         ),
         (
             api_key::ALLOCATE_PRODUCER_IDS,
@@ -470,7 +470,7 @@ mod tests {
             KpApiKey::WriteShareGroupState,
             API_VERSION_WRITE_SHARE_GROUP_STATE,
             0,
-            0,
+            1,
         ),
         (
             api_key::DELETE_SHARE_GROUP_STATE,
@@ -484,7 +484,7 @@ mod tests {
             KpApiKey::ReadShareGroupStateSummary,
             API_VERSION_READ_SHARE_GROUP_STATE_SUMMARY,
             0,
-            0,
+            1,
         ),
     ];
 
@@ -765,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_generated_api_metadata_matches_kafka_protocol_018() {
+    fn internal_generated_api_metadata_matches_kafka_protocol_019() {
         for &(api_key, expected_api_key, fallback, min, max) in INTERNAL_GENERATED_API_METADATA {
             let parsed = KpApiKey::try_from(api_key).expect("known kafka protocol API key");
             let range = parsed.valid_versions();
