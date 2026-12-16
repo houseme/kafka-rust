@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [1.6.0]
+
 ### Breaking changes
 
 - **Removed the `security-ring` Cargo feature.** Replace it with `security` in your dependency feature list. The `security` feature uses rustls with aws-lc-rs for TLS and continues to enable SASL. If you use the default features, TLS and SASL are already enabled.
+- Callers using the re-exported `kafka_protocol` types should migrate to 0.19. The transaction offset commit field `generation_id` is now `generation_id_or_member_epoch`, and `records::IEEE` has been removed.
 
 ### Added
 
