@@ -1,6 +1,15 @@
 FROM ubuntu:22.04
 
-RUN apt-get update && apt-get install -y wget jq coreutils openjdk-17-jre-headless
+RUN set -eu; \
+    for attempt in 1 2 3; do \
+        if apt-get -o APT::Update::Error-Mode=any update \
+            && apt-get -o Acquire::Retries=3 install -y wget jq coreutils openjdk-17-jre-headless; then \
+            rm -rf /var/lib/apt/lists/*; \
+            exit 0; \
+        fi; \
+        if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+        sleep "$((attempt * 10))"; \
+    done
 
 ARG kafka_version
 ARG scala_version
