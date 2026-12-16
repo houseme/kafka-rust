@@ -1,12 +1,12 @@
 //! Raw generated Kafka protocol request support.
 
 use kafka_protocol::messages::{
-    RequestHeader, StreamsGroupDescribeRequest, StreamsGroupDescribeResponse,
+    ApiKey, RequestHeader, StreamsGroupDescribeRequest, StreamsGroupDescribeResponse,
     StreamsGroupHeartbeatRequest, StreamsGroupHeartbeatResponse,
     StreamsGroupTopologyDescriptionUpdateRequest, StreamsGroupTopologyDescriptionUpdateResponse,
     UnregisterControllerRequest, UnregisterControllerResponse,
 };
-use kafka_protocol::protocol::{Request, StrBytes};
+use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 
 use super::{KafkaClient, transport};
 use crate::error::{Error, Result};
@@ -80,7 +80,13 @@ impl KafkaClient {
         api_version: i16,
         request: &StreamsGroupHeartbeatRequest,
     ) -> Result<StreamsGroupHeartbeatResponse> {
-        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupHeartbeat")
+        self.send_targeted_request(
+            coordinator,
+            ApiKey::StreamsGroupHeartbeat,
+            api_version,
+            request,
+            "StreamsGroupHeartbeat",
+        )
     }
 
     /// Describes Streams groups at the supplied group coordinator.
@@ -97,7 +103,13 @@ impl KafkaClient {
         api_version: i16,
         request: &StreamsGroupDescribeRequest,
     ) -> Result<StreamsGroupDescribeResponse> {
-        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupDescribe")
+        self.send_targeted_request(
+            coordinator,
+            ApiKey::StreamsGroupDescribe,
+            api_version,
+            request,
+            "StreamsGroupDescribe",
+        )
     }
 
     /// Updates the topology description at the supplied Streams group coordinator.
@@ -116,6 +128,7 @@ impl KafkaClient {
     ) -> Result<StreamsGroupTopologyDescriptionUpdateResponse> {
         self.send_targeted_request(
             coordinator,
+            ApiKey::StreamsGroupTopologyDescriptionUpdate,
             api_version,
             request,
             "StreamsGroupTopologyDescriptionUpdate",
@@ -136,18 +149,34 @@ impl KafkaClient {
         api_version: i16,
         request: &UnregisterControllerRequest,
     ) -> Result<UnregisterControllerResponse> {
-        self.send_targeted_request(controller, api_version, request, "UnregisterController")
+        self.send_targeted_request(
+            controller,
+            ApiKey::UnregisterController,
+            api_version,
+            request,
+            "UnregisterController",
+        )
     }
 
-    fn send_targeted_request<R: Request>(
+    fn send_targeted_request<Req, Resp>(
         &mut self,
         host: &str,
+        api_key: ApiKey,
         api_version: i16,
-        request: &R,
+        request: &Req,
         operation: &'static str,
-    ) -> Result<R::Response> {
+    ) -> Result<Resp>
+    where
+        Req: Encodable + HeaderVersion,
+        Resp: Decodable + HeaderVersion,
+    {
         let correlation_id = self.next_correlation_id();
-        let header = raw_request_header(R::KEY, api_version, correlation_id, self.client_id());
+        let header = raw_request_header(
+            api_key as i16,
+            api_version,
+            correlation_id,
+            self.client_id(),
+        );
         let mut exchange = || {
             let frame = crate::protocol::encode_request_frame(&header, request, api_version)?;
             let conn = self.get_conn_mut(host)?;

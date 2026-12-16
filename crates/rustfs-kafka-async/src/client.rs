@@ -28,7 +28,7 @@ use kafka_protocol::messages::{
     StreamsGroupTopologyDescriptionUpdateRequest, StreamsGroupTopologyDescriptionUpdateResponse,
     UnregisterControllerRequest, UnregisterControllerResponse,
 };
-use kafka_protocol::protocol::{Request, StrBytes};
+use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 
 use crate::connection::{AsyncConnection, AsyncConnectionPool};
 use crate::wire::{encode_kp_request, get_kp_response};
@@ -364,8 +364,14 @@ impl AsyncKafkaClient {
         api_version: i16,
         request: &StreamsGroupHeartbeatRequest,
     ) -> Result<StreamsGroupHeartbeatResponse> {
-        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupHeartbeat")
-            .await
+        self.send_targeted_request(
+            coordinator,
+            ApiKey::StreamsGroupHeartbeat,
+            api_version,
+            request,
+            "StreamsGroupHeartbeat",
+        )
+        .await
     }
 
     /// Describes Streams groups at the supplied group coordinator.
@@ -382,8 +388,14 @@ impl AsyncKafkaClient {
         api_version: i16,
         request: &StreamsGroupDescribeRequest,
     ) -> Result<StreamsGroupDescribeResponse> {
-        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupDescribe")
-            .await
+        self.send_targeted_request(
+            coordinator,
+            ApiKey::StreamsGroupDescribe,
+            api_version,
+            request,
+            "StreamsGroupDescribe",
+        )
+        .await
     }
 
     /// Updates the topology description at the supplied Streams group coordinator.
@@ -402,6 +414,7 @@ impl AsyncKafkaClient {
     ) -> Result<StreamsGroupTopologyDescriptionUpdateResponse> {
         self.send_targeted_request(
             coordinator,
+            ApiKey::StreamsGroupTopologyDescriptionUpdate,
             api_version,
             request,
             "StreamsGroupTopologyDescriptionUpdate",
@@ -423,20 +436,31 @@ impl AsyncKafkaClient {
         api_version: i16,
         request: &UnregisterControllerRequest,
     ) -> Result<UnregisterControllerResponse> {
-        self.send_targeted_request(controller, api_version, request, "UnregisterController")
-            .await
+        self.send_targeted_request(
+            controller,
+            ApiKey::UnregisterController,
+            api_version,
+            request,
+            "UnregisterController",
+        )
+        .await
     }
 
-    async fn send_targeted_request<R: Request>(
+    async fn send_targeted_request<Req, Resp>(
         &mut self,
         host: &str,
+        api_key: ApiKey,
         api_version: i16,
-        request: &R,
+        request: &Req,
         operation: &'static str,
-    ) -> Result<R::Response> {
+    ) -> Result<Resp>
+    where
+        Req: Encodable + HeaderVersion,
+        Resp: Decodable + HeaderVersion,
+    {
         let header = RequestHeader::default()
             .with_client_id(Some(StrBytes::from_string(self.client_id.clone())))
-            .with_request_api_key(R::KEY)
+            .with_request_api_key(api_key as i16)
             .with_request_api_version(api_version)
             .with_correlation_id(self.next_correlation_id());
         let exchange = async {
