@@ -7,10 +7,10 @@ use crate::protocol;
 #[cfg(feature = "producer_timestamp")]
 use crate::protocol::produce::ProducerTimestamp;
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use crate::client::SecurityConfig;
 
-#[cfg(not(any(feature = "security", feature = "security-ring")))]
+#[cfg(not(feature = "security"))]
 type SecurityConfig = ();
 
 use super::config::{Config, DEFAULT_ACK_TIMEOUT_MILLIS, DEFAULT_REQUIRED_ACKS};
@@ -71,7 +71,7 @@ impl Builder<DefaultPartitioner> {
 
 impl<P> Builder<P> {
     /// Specifies the security config to use.
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     #[must_use]
     pub fn with_security(mut self, security: SecurityConfig) -> Self {
         self.security_config = Some(security);
@@ -176,12 +176,12 @@ impl<P> Builder<P> {
         }
     }
 
-    #[cfg(not(any(feature = "security", feature = "security-ring")))]
+    #[cfg(not(feature = "security"))]
     fn new_kafka_client(hosts: Vec<String>, _: Option<SecurityConfig>) -> KafkaClient {
         KafkaClient::new(hosts)
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     fn new_kafka_client(hosts: Vec<String>, security: Option<SecurityConfig>) -> KafkaClient {
         if let Some(security) = security {
             KafkaClient::new_secure(hosts, security)
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(builder.transactional_id.as_deref(), Some("transaction-id"));
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     #[test]
     fn custom_partitioner_preserves_security_configuration() {
         let builder = Producer::from_hosts(Vec::new())

@@ -640,11 +640,11 @@ rustfs-kafka = "1.3.0"
 By default, TLS verification uses `webpki-roots`. Use `SecurityConfig::with_ca_cert` when Kafka brokers are signed by a
 private or enterprise CA.
 
-`security-ring` switches rustls crypto provider to `ring`:
+To enable TLS when default features are disabled, select `security`:
 
 ```toml
 [dependencies]
-rustfs-kafka = { version = "1.3.0", default-features = false, features = ["security-ring"] }
+rustfs-kafka = { version = "1.3.0", default-features = false, features = ["security"] }
 ```
 
 ## 6. Metrics
@@ -661,7 +661,6 @@ Metrics include produce/fetch/metadata refresh and connection-level counters/gau
 ## 7. Feature Flags
 
 - `security` (default)
-- `security-ring`
 - `compression` (default; enables gzip, snappy, lz4, and zstd)
 - `gzip`
 - `snappy`

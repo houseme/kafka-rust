@@ -39,7 +39,7 @@ pub enum ConnectionError {
     Io(#[from] io::Error),
 
     /// TLS-related error (available when `security` feature is enabled).
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     #[error("TLS error: {0}")]
     Tls(String),
 
@@ -169,7 +169,7 @@ impl From<Arc<Self>> for Error {
                 Self::Connection(ConnectionError::Io(e)) => {
                     Self::Connection(ConnectionError::Io(io::Error::new(e.kind(), e.to_string())))
                 }
-                #[cfg(any(feature = "security", feature = "security-ring"))]
+                #[cfg(feature = "security")]
                 Self::Connection(ConnectionError::Tls(s)) => {
                     Self::Connection(ConnectionError::Tls(s.clone()))
                 }
@@ -247,7 +247,7 @@ impl Error {
         Self::Consumer(ConsumerError::UnsetGroupId)
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     #[inline]
     #[allow(dead_code)]
     pub(crate) fn tls(msg: impl Into<String>) -> Self {
@@ -578,7 +578,7 @@ mod tests {
         );
         assert!(Error::Connection(ConnectionError::Timeout(Duration::from_secs(5))).is_retriable());
         assert!(Error::Connection(ConnectionError::NoHostReachable).is_retriable());
-        #[cfg(any(feature = "security", feature = "security-ring"))]
+        #[cfg(feature = "security")]
         assert!(!Error::Connection(ConnectionError::Tls("bad cert".into())).is_retriable());
     }
 

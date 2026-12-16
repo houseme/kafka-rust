@@ -2,7 +2,7 @@ fn main() {
     example::main();
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 mod example {
     use std::{env, process};
 
@@ -121,7 +121,7 @@ mod example {
     }
 }
 
-#[cfg(not(any(feature = "security", feature = "security-ring")))]
+#[cfg(not(feature = "security"))]
 mod example {
     pub fn main() {
         eprintln!(

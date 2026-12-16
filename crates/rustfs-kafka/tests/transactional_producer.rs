@@ -15,7 +15,7 @@ use kafka_protocol::messages::{
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 use kafka_protocol::records::RecordBatchDecoder;
 use rustfs_kafka::client::{Compression, FetchOffset, KafkaClient, RetryPolicy, TopicConfig};
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use rustfs_kafka::client::{SaslConfig, SecurityConfig};
 use rustfs_kafka::consumer::Consumer;
 use rustfs_kafka::producer::{Producer, Record, RequiredAcks, TransactionalProducer};
@@ -38,7 +38,7 @@ fn new_client() -> KafkaClient {
             interval: Duration::from_millis(100),
             max_attempts: 100,
         });
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     if std::env::var("KAFKA_CLIENT_SECURE").is_ok_and(|value| !value.is_empty()) {
         let mut security = SecurityConfig::new().with_hostname_verification(false);
         let mechanism = std::env::var("KAFKA_CLIENT_SASL_MECHANISM").unwrap_or_default();

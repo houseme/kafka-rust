@@ -17,7 +17,7 @@ repository.
 - Producer APIs (single send, batch, transactional).
 - Consumer APIs (poll, consume, commit, rebalance helpers).
 - Group offset operations (commit/fetch offsets).
-- TLS transport using rustls (`security`, `security-ring`).
+- TLS transport using rustls (`security`).
 - Async wrappers for producer/consumer/client (`rustfs-kafka-async`).
 
 ## Agent Rules

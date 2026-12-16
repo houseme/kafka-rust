@@ -148,9 +148,9 @@ jobs:
       - name: Typos check with custom config file
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
 
-  # Test different TLS backend configurations
+  # Test TLS feature configurations
   tls-backends:
-    name: Test TLS Backends
+    name: Test TLS Features
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -163,9 +163,6 @@ jobs:
           - name: "Explicit aws-lc-rs"
             features: "security"
             extra_args: "--no-default-features --features=security"
-          - name: "ring"
-            features: "security-ring"
-            extra_args: "--no-default-features --features=security-ring"
           - name: "No security"
             features: ""
             extra_args: "--no-default-features"

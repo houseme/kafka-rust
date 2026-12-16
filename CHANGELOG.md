@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Removed the `security-ring` Cargo feature.** Replace it with `security` in your dependency feature list. The `security` feature uses rustls with aws-lc-rs for TLS and continues to enable SASL. If you use the default features, TLS and SASL are already enabled.
+
 ## [1.5.0] - 2026-12-02
 
 ### Fixed

@@ -376,10 +376,10 @@ fn buffered_messages(buffer: &BatchBuffer) -> impl Iterator<Item = client::Produ
 
 use crate::protocol;
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use crate::client::SecurityConfig;
 
-#[cfg(not(any(feature = "security", feature = "security-ring")))]
+#[cfg(not(feature = "security"))]
 type SecurityConfig = ();
 
 /// Builder for constructing a `BatchProducer`.
@@ -425,7 +425,7 @@ impl BatchProducerBuilder {
 
 impl<P: Partitioner> BatchProducerBuilder<P> {
     /// Specifies the security config to use.
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     #[must_use]
     pub fn with_security(mut self, security: SecurityConfig) -> Self {
         self.security_config = Some(security);
@@ -517,12 +517,12 @@ impl<P> BatchProducerBuilder<P> {
         }
     }
 
-    #[cfg(not(any(feature = "security", feature = "security-ring")))]
+    #[cfg(not(feature = "security"))]
     fn new_kafka_client(hosts: Vec<String>, _: Option<SecurityConfig>) -> KafkaClient {
         KafkaClient::new(hosts)
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     fn new_kafka_client(hosts: Vec<String>, security: Option<SecurityConfig>) -> KafkaClient {
         if let Some(security) = security {
             KafkaClient::new_secure(hosts, security)
@@ -625,7 +625,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     #[test]
     fn custom_partitioner_preserves_batch_security_configuration() {
         let builder = BatchProducer::from_hosts(Vec::new())

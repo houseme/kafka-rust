@@ -4,16 +4,16 @@ use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 use tracing::debug;
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use super::sasl;
 use crate::error::Result;
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use crate::tls::{RustlsConnector, TlsConfig, TlsStream};
 
 // --------------------------------------------------------------------
 
 /// Security relevant configuration options for `KafkaClient`.
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 #[derive(Clone)]
 pub struct SecurityConfig {
     pub(crate) tls_config: TlsConfig,
@@ -22,7 +22,7 @@ pub struct SecurityConfig {
 }
 
 /// SASL configuration options for `KafkaClient`.
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 #[derive(Clone, Debug)]
 pub struct SaslConfig {
     pub(crate) mechanism: String,
@@ -30,7 +30,7 @@ pub struct SaslConfig {
     pub(crate) password: String,
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl SaslConfig {
     /// Creates a SASL configuration with explicit mechanism and credentials.
     #[must_use]
@@ -67,7 +67,7 @@ impl SaslConfig {
     }
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl SecurityConfig {
     /// Create a new `SecurityConfig` with default TLS settings.
     #[must_use]
@@ -154,14 +154,14 @@ impl SecurityConfig {
     }
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl fmt::Debug for SecurityConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -174,10 +174,10 @@ impl fmt::Debug for SecurityConfig {
 
 // --------------------------------------------------------------------
 
-#[cfg(not(any(feature = "security", feature = "security-ring")))]
+#[cfg(not(feature = "security"))]
 pub(crate) type KafkaStream = TcpStream;
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 pub(crate) enum KafkaStream {
     Plain(TcpStream),
     Tls(Box<dyn TlsStream>),
@@ -190,7 +190,7 @@ pub(crate) trait StreamOps {
     fn shutdown(&mut self, how: Shutdown) -> std::io::Result<()>;
 }
 
-#[cfg(not(any(feature = "security", feature = "security-ring")))]
+#[cfg(not(feature = "security"))]
 impl StreamOps for KafkaStream {
     fn is_secured(&self) -> bool {
         false
@@ -209,7 +209,7 @@ impl StreamOps for KafkaStream {
     }
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl StreamOps for KafkaStream {
     fn is_secured(&self) -> bool {
         match self {
@@ -240,7 +240,7 @@ impl StreamOps for KafkaStream {
     }
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl Read for KafkaStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
@@ -250,7 +250,7 @@ impl Read for KafkaStream {
     }
 }
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 impl Write for KafkaStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
@@ -454,7 +454,7 @@ impl KafkaConnection {
         }))
     }
 
-    #[cfg(not(any(feature = "security", feature = "security-ring")))]
+    #[cfg(not(feature = "security"))]
     pub(crate) fn new(
         id: u32,
         host: &str,
@@ -463,7 +463,7 @@ impl KafkaConnection {
         KafkaConnection::from_stream(Self::new_tcp_stream(host)?, id, host, rw_timeout)
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     pub(crate) fn new(
         id: u32,
         host: &str,
@@ -650,7 +650,7 @@ mod response_buffer_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "security", feature = "security-ring")))]
+#[cfg(all(test, feature = "security"))]
 mod tests {
     use std::collections::VecDeque;
     use std::io::{self, ErrorKind};

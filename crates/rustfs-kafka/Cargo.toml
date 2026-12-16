@@ -78,16 +78,6 @@ security = [
     "dep:rand",
     "rustls/aws-lc-rs",
 ]
-security-ring = [
-    "dep:rustls",
-    "dep:webpki-roots",
-    "dep:base64",
-    "dep:hmac",
-    "dep:sha2",
-    "dep:pbkdf2",
-    "dep:rand",
-    "rustls/ring",
-]
 
 metrics = ["dep:metrics"]
 gzip = ["kafka-protocol/gzip"]

@@ -22,7 +22,7 @@ pub mod producer;
 mod protocol;
 mod utils;
 
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 mod tls;
 
 pub use self::error::{Error, Result};

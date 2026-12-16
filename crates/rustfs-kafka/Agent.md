@@ -17,7 +17,7 @@ Current release target: `1.5.0`.
 - Consumer offset semantics (`consume_messageset`, `commit_consumed`).
 - Protocol version negotiation and request encoding.
 - Reconnection/retry behavior in network and client layers.
-- Security mode configuration (`security` / `security-ring` feature paths).
+- Security mode configuration (`security` feature paths).
 
 ## Required Test Coverage for Risky Changes
 

@@ -127,20 +127,7 @@ pub struct RustlsConnector {
 impl RustlsConnector {
     /// Create a new rustls connector with the given configuration
     pub fn new(tls_config: &TlsConfig) -> io::Result<Self> {
-        let provider = {
-            #[cfg(feature = "security-ring")]
-            {
-                #[expect(
-                    deprecated,
-                    reason = "security-ring explicitly selects ring for builds without aws-lc-rs"
-                )]
-                rustls::crypto::ring::default_provider()
-            }
-            #[cfg(not(feature = "security-ring"))]
-            {
-                rustls::crypto::aws_lc_rs::default_provider()
-            }
-        };
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
 
         let config = if tls_config.verify_hostname {
             // Secure mode: validate certificate chain

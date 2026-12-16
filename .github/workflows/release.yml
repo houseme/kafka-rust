@@ -109,8 +109,6 @@ jobs:
       - name: Test rustfs-kafka default TLS backend
         run: cargo test -p rustfs-kafka --lib --tests --locked
 
-      - name: Test rustfs-kafka ring TLS backend
-        run: cargo test -p rustfs-kafka --lib --tests --locked --no-default-features --features security-ring
 
       - name: Test rustfs-kafka without TLS
         run: cargo test -p rustfs-kafka --lib --tests --locked --no-default-features

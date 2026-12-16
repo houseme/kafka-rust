@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustfs_kafka::client::{Compression, FetchOffset, KafkaClient, TopicConfig};
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use rustfs_kafka::client::{SaslConfig, SecurityConfig};
 use rustfs_kafka::consumer::Consumer;
 use rustfs_kafka::error::{Error, KafkaCode};
@@ -185,7 +185,7 @@ fn new_client() -> KafkaClient {
     let builder = KafkaClient::builder()
         .with_hosts(vec!["127.0.0.1:9092".to_owned()])
         .with_conn_rw_timeout(5);
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     let builder = if std::env::var("KAFKA_CLIENT_SECURE").is_ok_and(|value| !value.is_empty()) {
         let mut security = SecurityConfig::new().with_hostname_verification(false);
         let mechanism = std::env::var("KAFKA_CLIENT_SASL_MECHANISM").unwrap_or_default();

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 use super::Pooled;
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use super::SecurityConfig;
 use super::connection::KafkaConnection;
 
@@ -12,12 +12,12 @@ use super::connection::KafkaConnection;
 pub struct PoolConfig {
     rw_timeout: Option<Duration>,
     idle_timeout: Duration,
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     security_config: Option<SecurityConfig>,
 }
 
 impl PoolConfig {
-    #[cfg(not(any(feature = "security", feature = "security-ring")))]
+    #[cfg(not(feature = "security"))]
     fn new_conn(&self, id: u32, host: &str) -> Result<KafkaConnection> {
         KafkaConnection::new(id, host, self.rw_timeout).map(|c| {
             debug!("Established: {:?}", c);
@@ -25,7 +25,7 @@ impl PoolConfig {
         })
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     fn new_conn(&self, id: u32, host: &str) -> Result<KafkaConnection> {
         KafkaConnection::new(id, host, self.rw_timeout, self.security_config.as_ref()).map(|c| {
             debug!("Established: {:?}", c);
@@ -60,7 +60,7 @@ pub struct Connections {
 }
 
 impl Connections {
-    #[cfg(not(any(feature = "security", feature = "security-ring")))]
+    #[cfg(not(feature = "security"))]
     pub fn new(rw_timeout: Option<Duration>, idle_timeout: Duration) -> Connections {
         Connections {
             conns: Vec::new(),
@@ -73,12 +73,12 @@ impl Connections {
         }
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     pub fn new(rw_timeout: Option<Duration>, idle_timeout: Duration) -> Connections {
         Self::new_with_security(rw_timeout, idle_timeout, None)
     }
 
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     pub fn new_with_security(
         rw_timeout: Option<Duration>,
         idle_timeout: Duration,

@@ -355,9 +355,7 @@ broker telemetry subscriptions and builds compatible push options, while
 options from local member/assignment state.
 
 - Default TLS feature: `security` (rustls + aws-lc-rs).
-- Alternative TLS provider: `security-ring`.
-- Either TLS feature enables the same secure client, producer, consumer, and SASL APIs. To select ring without
-  enabling the default aws-lc-rs backend, use `default-features = false, features = ["security-ring", "compression"]`.
+- To enable TLS and SASL with default features disabled, add `security` to your feature list.
 - Default trust roots come from `webpki-roots`; configure private or enterprise CAs with
   `SecurityConfig::with_ca_cert`.
 - Disable all default features:

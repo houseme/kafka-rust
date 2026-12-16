@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustfs_kafka::client::{KafkaClient, RetryPolicy, TopicConfig};
-#[cfg(any(feature = "security", feature = "security-ring"))]
+#[cfg(feature = "security")]
 use rustfs_kafka::client::{SaslConfig, SecurityConfig};
 use rustfs_kafka::consumer::{GroupCoordinator, RangeAssignor};
 use rustfs_kafka::error::{Error, KafkaCode};
@@ -88,7 +88,7 @@ fn new_client() -> KafkaClient {
             interval: Duration::from_millis(100),
             max_attempts: 4,
         });
-    #[cfg(any(feature = "security", feature = "security-ring"))]
+    #[cfg(feature = "security")]
     let builder = if std::env::var("KAFKA_CLIENT_SECURE").is_ok_and(|value| !value.is_empty()) {
         let mut security = SecurityConfig::new().with_hostname_verification(false);
         let mechanism = std::env::var("KAFKA_CLIENT_SASL_MECHANISM").unwrap_or_default();
