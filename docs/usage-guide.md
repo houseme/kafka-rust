@@ -396,7 +396,7 @@ Examples:
 ```bash
 ./run-all-tests 4.2.0
 SECURES=secure ./run-all-tests 3.9.2
-COMPRESSIONS=NONE:SNAPPY:GZIP:LZ4:ZSTD ./run-all-tests 3.9.2:4.1.2:4.2.0
+COMPRESSIONS=NONE:SNAPPY:GZIP:LZ4:ZSTD ./run-all-tests 3.9.2:4.1.2:4.2.0:4.3.2:4.4.0
 ```
 
 Async secure SASL acceptance checks:

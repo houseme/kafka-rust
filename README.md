@@ -44,7 +44,7 @@ rustfs-kafka-async = "1.6.0"
 - Async security authentication support includes SASL `PLAIN`, `SCRAM-SHA-256`, and `SCRAM-SHA-512` over TLS.
 - Optional `metrics` support.
 - Optional `producer_timestamp`.
-- Integration test harness with Kafka `3.9.2`, `4.1.2`, and `4.2.0`.
+- Integration tests in CI cover Kafka `3.9.2`, `4.1.2`, `4.2.0`, `4.3.2`, and `4.4.0` over plaintext and TLS.
 
 ## Feature Flags (`rustfs-kafka`)
 
