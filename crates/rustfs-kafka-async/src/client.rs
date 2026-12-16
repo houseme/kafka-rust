@@ -22,8 +22,13 @@ use rustfs_kafka::error::{ConnectionError, Error, ProtocolError, Result};
 use tokio::task::JoinSet;
 use tracing::{debug, info};
 
-use kafka_protocol::messages::{ApiKey, ApiVersionsRequest, RequestHeader};
-use kafka_protocol::protocol::StrBytes;
+use kafka_protocol::messages::{
+    ApiKey, ApiVersionsRequest, RequestHeader, StreamsGroupDescribeRequest,
+    StreamsGroupDescribeResponse, StreamsGroupHeartbeatRequest, StreamsGroupHeartbeatResponse,
+    StreamsGroupTopologyDescriptionUpdateRequest, StreamsGroupTopologyDescriptionUpdateResponse,
+    UnregisterControllerRequest, UnregisterControllerResponse,
+};
+use kafka_protocol::protocol::{Request, StrBytes};
 
 use crate::connection::{AsyncConnection, AsyncConnectionPool};
 use crate::wire::{encode_kp_request, get_kp_response};
@@ -345,6 +350,106 @@ impl AsyncKafkaClient {
         .await
     }
 
+    /// Sends one Streams group heartbeat to the supplied group coordinator.
+    ///
+    /// The caller manages membership, epochs, and heartbeat scheduling.
+    /// Select a version supported by the endpoint (0 or 1).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub async fn streams_group_heartbeat(
+        &mut self,
+        coordinator: &str,
+        api_version: i16,
+        request: &StreamsGroupHeartbeatRequest,
+    ) -> Result<StreamsGroupHeartbeatResponse> {
+        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupHeartbeat")
+            .await
+    }
+
+    /// Describes Streams groups at the supplied group coordinator.
+    ///
+    /// Batch group IDs that share a coordinator. Version 1 can request topology descriptions.
+    /// Select a version supported by the endpoint (0 or 1).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub async fn describe_streams_groups(
+        &mut self,
+        coordinator: &str,
+        api_version: i16,
+        request: &StreamsGroupDescribeRequest,
+    ) -> Result<StreamsGroupDescribeResponse> {
+        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupDescribe")
+            .await
+    }
+
+    /// Updates the topology description at the supplied Streams group coordinator.
+    ///
+    /// Populate the request with the member ID and topology epoch for the current group.
+    /// Select a version supported by the endpoint (0).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub async fn update_streams_group_topology_description(
+        &mut self,
+        coordinator: &str,
+        api_version: i16,
+        request: &StreamsGroupTopologyDescriptionUpdateRequest,
+    ) -> Result<StreamsGroupTopologyDescriptionUpdateResponse> {
+        self.send_targeted_request(
+            coordinator,
+            api_version,
+            request,
+            "StreamsGroupTopologyDescriptionUpdate",
+        )
+        .await
+    }
+
+    /// Unregisters a `KRaft` controller through the supplied controller endpoint.
+    ///
+    /// Use an endpoint that accepts controller RPCs and an identity authorized for this operation.
+    /// Select a version supported by the endpoint (0).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub async fn unregister_controller(
+        &mut self,
+        controller: &str,
+        api_version: i16,
+        request: &UnregisterControllerRequest,
+    ) -> Result<UnregisterControllerResponse> {
+        self.send_targeted_request(controller, api_version, request, "UnregisterController")
+            .await
+    }
+
+    async fn send_targeted_request<R: Request>(
+        &mut self,
+        host: &str,
+        api_version: i16,
+        request: &R,
+        operation: &'static str,
+    ) -> Result<R::Response> {
+        let header = RequestHeader::default()
+            .with_client_id(Some(StrBytes::from_string(self.client_id.clone())))
+            .with_request_api_key(R::KEY)
+            .with_request_api_version(api_version)
+            .with_correlation_id(self.next_correlation_id());
+        let exchange = async {
+            let frame = encode_kp_request(&header, request, api_version)?;
+            let conn = self.get_connection(host).await?;
+            conn.send_request(&frame, header.correlation_id).await?;
+            get_kp_response(conn, api_version).await
+        };
+        exchange
+            .await
+            .map_err(|error| error.with_broker_context(host, operation))
+    }
+
     /// Fetches Kafka API version ranges advertised by a broker.
     ///
     /// This async convenience API uses the same raw generated protocol path as
@@ -633,6 +738,7 @@ mod tests {
     use kafka_protocol::messages::api_versions_response::ApiVersion;
     use kafka_protocol::messages::create_topics_response::CreatableTopicResult;
     use kafka_protocol::messages::delete_topics_response::DeletableTopicResult;
+    use kafka_protocol::messages::streams_group_describe_response::DescribedGroup;
     use kafka_protocol::messages::{
         ApiKey, ApiVersionsRequest, ApiVersionsResponse, CreateTopicsRequest, CreateTopicsResponse,
         DeleteTopicsRequest, DeleteTopicsResponse, ProduceRequest, ProduceResponse,
@@ -674,6 +780,117 @@ mod tests {
             assert!(!protocol_request_is_read_only(key as i16));
         }
         assert!(!protocol_request_is_read_only(i16::MAX));
+    }
+
+    #[tokio::test]
+    async fn kafka_019_requests_use_the_selected_endpoint_and_version() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (header, request) = read_probe_request::<StreamsGroupHeartbeatRequest>(
+                &mut stream,
+                ApiKey::StreamsGroupHeartbeat as i16,
+                1,
+            )
+            .await;
+            assert_eq!(request.member_id.as_str(), "member");
+            write_probe_response(
+                &mut stream,
+                &header,
+                &StreamsGroupHeartbeatResponse::default().with_error_code(116),
+                None,
+            )
+            .await;
+
+            let (header, request) = read_probe_request::<StreamsGroupDescribeRequest>(
+                &mut stream,
+                ApiKey::StreamsGroupDescribe as i16,
+                1,
+            )
+            .await;
+            assert!(request.include_topology_description);
+            write_probe_response(
+                &mut stream,
+                &header,
+                &StreamsGroupDescribeResponse::default()
+                    .with_groups(vec![DescribedGroup::default().with_error_code(69)]),
+                None,
+            )
+            .await;
+
+            let (header, request) =
+                read_probe_request::<StreamsGroupTopologyDescriptionUpdateRequest>(
+                    &mut stream,
+                    ApiKey::StreamsGroupTopologyDescriptionUpdate as i16,
+                    0,
+                )
+                .await;
+            assert_eq!(request.topology_epoch, 7);
+            write_probe_response(
+                &mut stream,
+                &header,
+                &StreamsGroupTopologyDescriptionUpdateResponse::default().with_error_code(135),
+                None,
+            )
+            .await;
+
+            let (header, request) = read_probe_request::<UnregisterControllerRequest>(
+                &mut stream,
+                ApiKey::UnregisterController as i16,
+                0,
+            )
+            .await;
+            assert_eq!(request.controller_id, 17);
+            write_probe_response(
+                &mut stream,
+                &header,
+                &UnregisterControllerResponse::default().with_error_code(136),
+                None,
+            )
+            .await;
+        });
+        let mut client = failover_client(vec!["unused.invalid:9092".into()]).await;
+        let request =
+            StreamsGroupDescribeRequest::default().with_include_topology_description(true);
+        assert!(
+            client
+                .describe_streams_groups(&host, 0, &request)
+                .await
+                .is_err()
+        );
+
+        let request = StreamsGroupHeartbeatRequest::default()
+            .with_member_id(StrBytes::from_static_str("member"));
+        let response = client
+            .streams_group_heartbeat(&host, 1, &request)
+            .await
+            .unwrap();
+        assert_eq!(response.error_code, 116);
+
+        let request =
+            StreamsGroupDescribeRequest::default().with_include_topology_description(true);
+        let response = client
+            .describe_streams_groups(&host, 1, &request)
+            .await
+            .unwrap();
+        assert_eq!(response.groups[0].error_code, 69);
+
+        let request =
+            StreamsGroupTopologyDescriptionUpdateRequest::default().with_topology_epoch(7);
+        let response = client
+            .update_streams_group_topology_description(&host, 0, &request)
+            .await
+            .unwrap();
+        assert_eq!(response.error_code, 135);
+
+        let request = UnregisterControllerRequest::default().with_controller_id(17);
+        let response = client
+            .unregister_controller(&host, 0, &request)
+            .await
+            .unwrap();
+        assert_eq!(response.error_code, 136);
+        server.await.unwrap();
     }
 
     #[derive(Clone, Copy)]

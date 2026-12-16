@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 - **Removed the `security-ring` Cargo feature.** Replace it with `security` in your dependency feature list. The `security` feature uses rustls with aws-lc-rs for TLS and continues to enable SASL. If you use the default features, TLS and SASL are already enabled.
 
+### Added
+
+- Sync and async clients expose typed `StreamsGroupHeartbeat`, `StreamsGroupDescribe`, `StreamsGroupTopologyDescriptionUpdate`, and `UnregisterController` requests from kafka-protocol 0.19. Each method sends once to the supplied coordinator or controller endpoint using the selected wire version, and returns the broker response with its error codes.
+
+### Changed
+
+- Updated kafka-protocol to 0.19 with Kafka 4.4 protocol definitions, hardware-accelerated record batch CRC32C, and bounded decoder allocations.
+
 ## [1.5.0] - 2026-12-02
 
 ### Fixed

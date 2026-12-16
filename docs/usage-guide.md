@@ -354,6 +354,14 @@ broker telemetry subscriptions and builds compatible push options, while
 `ShareConsumerSession` composes share-group heartbeat, fetch, and acknowledgement
 options from local member/assignment state.
 
+Both clients also expose `streams_group_heartbeat`, `describe_streams_groups`,
+`update_streams_group_topology_description`, and `unregister_controller`.
+Pass the target group coordinator or controller as `host:port`, a supported
+wire version, and the matching generated request. Heartbeat and describe accept
+versions 0 and 1. Topology update and controller unregistration accept version 0.
+Batch describe group IDs by coordinator. The returned response retains Kafka
+error codes. The caller drives Streams membership and heartbeat scheduling.
+
 - Default TLS feature: `security` (rustls + aws-lc-rs).
 - To enable TLS and SASL with default features disabled, add `security` to your feature list.
 - Default trust roots come from `webpki-roots`; configure private or enterprise CAs with

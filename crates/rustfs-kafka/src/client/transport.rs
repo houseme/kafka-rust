@@ -50,9 +50,14 @@ pub(crate) fn kp_get_response<
 #[cfg(test)]
 mod tests {
     use bytes::{Bytes, BytesMut};
+    use kafka_protocol::messages::streams_group_describe_response::DescribedGroup;
     use kafka_protocol::messages::{
         ApiKey, FetchRequest, FetchResponse, FindCoordinatorRequest, FindCoordinatorResponse,
-        ProduceRequest, RequestHeader, ResponseHeader,
+        ProduceRequest, RequestHeader, ResponseHeader, StreamsGroupDescribeRequest,
+        StreamsGroupDescribeResponse, StreamsGroupHeartbeatRequest, StreamsGroupHeartbeatResponse,
+        StreamsGroupTopologyDescriptionUpdateRequest,
+        StreamsGroupTopologyDescriptionUpdateResponse, UnregisterControllerRequest,
+        UnregisterControllerResponse,
     };
     use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
     use std::io::{Read, Write};
@@ -119,6 +124,91 @@ mod tests {
             .with_node_id(1.into())
             .with_host(StrBytes::from_static_str("broker"))
             .with_port(9092)
+    }
+
+    #[test]
+    fn kafka_019_requests_use_the_selected_endpoint_and_version() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (header, mut body) = read_request(&mut stream, ApiKey::StreamsGroupHeartbeat);
+            assert_eq!(header.request_api_version, 1);
+            let request = StreamsGroupHeartbeatRequest::decode(&mut body, 1).unwrap();
+            assert!(body.is_empty());
+            assert_eq!(request.member_id.as_str(), "member");
+            let response = StreamsGroupHeartbeatResponse::default().with_error_code(116);
+            write_payload(
+                &mut stream,
+                &response_payload(header.correlation_id, 1, &response),
+            );
+
+            let (header, mut body) = read_request(&mut stream, ApiKey::StreamsGroupDescribe);
+            assert_eq!(header.request_api_version, 1);
+            let request = StreamsGroupDescribeRequest::decode(&mut body, 1).unwrap();
+            assert!(body.is_empty());
+            assert!(request.include_topology_description);
+            let response = StreamsGroupDescribeResponse::default()
+                .with_groups(vec![DescribedGroup::default().with_error_code(69)]);
+            write_payload(
+                &mut stream,
+                &response_payload(header.correlation_id, 1, &response),
+            );
+
+            let (header, mut body) =
+                read_request(&mut stream, ApiKey::StreamsGroupTopologyDescriptionUpdate);
+            assert_eq!(header.request_api_version, 0);
+            let request =
+                StreamsGroupTopologyDescriptionUpdateRequest::decode(&mut body, 0).unwrap();
+            assert!(body.is_empty());
+            assert_eq!(request.topology_epoch, 7);
+            let response =
+                StreamsGroupTopologyDescriptionUpdateResponse::default().with_error_code(135);
+            write_payload(
+                &mut stream,
+                &response_payload(header.correlation_id, 0, &response),
+            );
+
+            let (header, mut body) = read_request(&mut stream, ApiKey::UnregisterController);
+            assert_eq!(header.request_api_version, 0);
+            let request = UnregisterControllerRequest::decode(&mut body, 0).unwrap();
+            assert!(body.is_empty());
+            assert_eq!(request.controller_id, 17);
+            let response = UnregisterControllerResponse::default().with_error_code(136);
+            write_payload(
+                &mut stream,
+                &response_payload(header.correlation_id, 0, &response),
+            );
+        });
+        let mut client = KafkaClient::builder()
+            .with_hosts(vec!["unused.invalid:9092".into()])
+            .with_conn_rw_timeout(2)
+            .build();
+        let request =
+            StreamsGroupDescribeRequest::default().with_include_topology_description(true);
+        assert!(client.describe_streams_groups(&host, 0, &request).is_err());
+
+        let request = StreamsGroupHeartbeatRequest::default()
+            .with_member_id(StrBytes::from_static_str("member"));
+        let response = client.streams_group_heartbeat(&host, 1, &request).unwrap();
+        assert_eq!(response.error_code, 116);
+
+        let request =
+            StreamsGroupDescribeRequest::default().with_include_topology_description(true);
+        let response = client.describe_streams_groups(&host, 1, &request).unwrap();
+        assert_eq!(response.groups[0].error_code, 69);
+
+        let request =
+            StreamsGroupTopologyDescriptionUpdateRequest::default().with_topology_epoch(7);
+        let response = client
+            .update_streams_group_topology_description(&host, 0, &request)
+            .unwrap();
+        assert_eq!(response.error_code, 135);
+
+        let request = UnregisterControllerRequest::default().with_controller_id(17);
+        let response = client.unregister_controller(&host, 0, &request).unwrap();
+        assert_eq!(response.error_code, 136);
+        server.join().unwrap();
     }
 
     #[test]

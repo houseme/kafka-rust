@@ -1,7 +1,12 @@
 //! Raw generated Kafka protocol request support.
 
-use kafka_protocol::messages::RequestHeader;
-use kafka_protocol::protocol::StrBytes;
+use kafka_protocol::messages::{
+    RequestHeader, StreamsGroupDescribeRequest, StreamsGroupDescribeResponse,
+    StreamsGroupHeartbeatRequest, StreamsGroupHeartbeatResponse,
+    StreamsGroupTopologyDescriptionUpdateRequest, StreamsGroupTopologyDescriptionUpdateResponse,
+    UnregisterControllerRequest, UnregisterControllerResponse,
+};
+use kafka_protocol::protocol::{Request, StrBytes};
 
 use super::{KafkaClient, transport};
 use crate::error::{Error, Result};
@@ -59,6 +64,97 @@ impl KafkaClient {
         }
 
         Err(last_err.unwrap_or_else(Error::no_host_reachable))
+    }
+
+    /// Sends one Streams group heartbeat to the supplied group coordinator.
+    ///
+    /// The caller manages membership, epochs, and heartbeat scheduling.
+    /// Select a version supported by the endpoint (0 or 1).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub fn streams_group_heartbeat(
+        &mut self,
+        coordinator: &str,
+        api_version: i16,
+        request: &StreamsGroupHeartbeatRequest,
+    ) -> Result<StreamsGroupHeartbeatResponse> {
+        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupHeartbeat")
+    }
+
+    /// Describes Streams groups at the supplied group coordinator.
+    ///
+    /// Batch group IDs that share a coordinator. Version 1 can request topology descriptions.
+    /// Select a version supported by the endpoint (0 or 1).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub fn describe_streams_groups(
+        &mut self,
+        coordinator: &str,
+        api_version: i16,
+        request: &StreamsGroupDescribeRequest,
+    ) -> Result<StreamsGroupDescribeResponse> {
+        self.send_targeted_request(coordinator, api_version, request, "StreamsGroupDescribe")
+    }
+
+    /// Updates the topology description at the supplied Streams group coordinator.
+    ///
+    /// Populate the request with the member ID and topology epoch for the current group.
+    /// Select a version supported by the endpoint (0).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub fn update_streams_group_topology_description(
+        &mut self,
+        coordinator: &str,
+        api_version: i16,
+        request: &StreamsGroupTopologyDescriptionUpdateRequest,
+    ) -> Result<StreamsGroupTopologyDescriptionUpdateResponse> {
+        self.send_targeted_request(
+            coordinator,
+            api_version,
+            request,
+            "StreamsGroupTopologyDescriptionUpdate",
+        )
+    }
+
+    /// Unregisters a `KRaft` controller through the supplied controller endpoint.
+    ///
+    /// Use an endpoint that accepts controller RPCs and an identity authorized for this operation.
+    /// Select a version supported by the endpoint (0).
+    /// Broker error codes are returned in the decoded response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding, connection setup, or the request exchange fails.
+    pub fn unregister_controller(
+        &mut self,
+        controller: &str,
+        api_version: i16,
+        request: &UnregisterControllerRequest,
+    ) -> Result<UnregisterControllerResponse> {
+        self.send_targeted_request(controller, api_version, request, "UnregisterController")
+    }
+
+    fn send_targeted_request<R: Request>(
+        &mut self,
+        host: &str,
+        api_version: i16,
+        request: &R,
+        operation: &'static str,
+    ) -> Result<R::Response> {
+        let correlation_id = self.next_correlation_id();
+        let header = raw_request_header(R::KEY, api_version, correlation_id, self.client_id());
+        let mut exchange = || {
+            let frame = crate::protocol::encode_request_frame(&header, request, api_version)?;
+            let conn = self.get_conn_mut(host)?;
+            conn.send_request(&frame, correlation_id, api_version)?;
+            transport::kp_get_response(conn, api_version)
+        };
+        exchange().map_err(|error| error.with_broker_context(host, operation))
     }
 }
 

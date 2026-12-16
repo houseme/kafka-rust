@@ -20,6 +20,9 @@ The current implementation uses native tokio async I/O for metadata,
 produce/fetch, and commit request paths.
 `AsyncKafkaClient::send_raw_protocol_request` is available for advanced
 typed access to generated `kafka-protocol` request/response pairs.
+`AsyncKafkaClient` also provides typed methods for Streams group heartbeats,
+group descriptions, topology description updates, and controller unregistration.
+Pass the coordinator or controller endpoint and the desired wire version.
 Telemetry and share-consumer session helper types are re-exported from the
 sync crate for native async callers that compose those low-level requests.
 
