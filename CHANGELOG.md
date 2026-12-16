@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Updated kafka-protocol to 0.19 with Kafka 4.4 protocol definitions, hardware-accelerated record batch CRC32C, and bounded decoder allocations.
 - CI now runs plaintext and TLS broker integration tests against Kafka 4.3.2 and 4.4.0, in addition to 3.9.2, 4.1.2, and 4.2.0.
 - Refreshed the pinned Rust toolchain action, taiki-e/install-action to 2.91.3, softprops/action-gh-release to 3.0.6, and cargo-nextest to 0.9.154.
+- Moved the release workflow's Intel macOS validation to the macOS 26 runner.
 
 ## [1.5.0] - 2026-12-02
 
