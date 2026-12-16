@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustfs_kafka::client::{Compression, FetchOffset, KafkaClient, ProducerTimestamp, TopicConfig};
 #[cfg(feature = "security")]
 use rustfs_kafka::client::{SaslConfig, SecurityConfig};
+use rustfs_kafka::error::{Error, KafkaCode};
 use rustfs_kafka::producer::{Producer, Record, RequiredAcks};
 
 #[test]
@@ -154,7 +155,24 @@ fn wait_for_topic(client: &mut KafkaClient, topic: &str) {
                 .partition(0)
                 .is_some_and(|partition| partition.is_available())
         }) {
-            return;
+            // Metadata may name a leader before that broker has opened the partition.
+            match client.list_offsets(&[topic], FetchOffset::Latest) {
+                Ok(offsets) => {
+                    let partitions = offsets
+                        .get(topic)
+                        .expect("timestamp fixture offset response missing topic");
+                    assert_eq!(partitions.len(), 1);
+                    assert_eq!(partitions[0].partition, 0);
+                    assert_eq!(partitions[0].offset, 0, "timestamp fixture must be empty");
+                    return;
+                }
+                Err(Error::TopicPartitionError {
+                    topic_name,
+                    partition_id: 0,
+                    error_code: KafkaCode::LeaderNotAvailable | KafkaCode::NotLeaderForPartition,
+                }) if topic_name == topic => {}
+                Err(error) => panic!("timestamp fixture ListOffsets readiness failed: {error:?}"),
+            }
         }
         assert!(
             Instant::now() < deadline,
