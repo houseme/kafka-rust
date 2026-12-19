@@ -227,6 +227,48 @@ async fn assert_progress(records: Option<Bytes>, start: i64, next: i64, delivere
 }
 
 #[tokio::test]
+async fn top_level_fetch_errors_preserve_positions_and_pending_commits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = checked(listener.accept()).await.unwrap();
+        for result in [
+            response(0, Some(encode(&[record(4, false)])), 0),
+            response(0, Some(encode(&[record(5, false)])), 0).with_error_code(29),
+            FetchResponse::default().with_error_code(70),
+        ] {
+            let offset = if result.error_code == 0 { 4 } else { 5 };
+            let header = fetch(&mut socket, 0, offset).await;
+            reply(&mut socket, &header, API_VERSION_FETCH, result).await;
+        }
+        commit(&mut socket, 5).await;
+    });
+    let mut consumer = consumer(&[addr], 4).await;
+    assert!(!checked(consumer.poll()).await.unwrap().is_empty());
+    for expected in [KafkaCode::TopicAuthorizationFailed, KafkaCode::Unknown] {
+        assert!(
+            matches!(checked(consumer.poll()).await, Err(Error::Kafka(code)) if code == expected)
+        );
+        let state = native(&mut consumer);
+        assert_eq!(state.offsets[TOPIC][&0], 5);
+        assert_eq!(state.dirty_offsets[TOPIC][&0], 5);
+    }
+    checked(consumer.commit()).await.unwrap();
+    checked(server).await.unwrap();
+}
+
+#[tokio::test]
+async fn partition_limit_commits_only_complete_batches() {
+    let limit = usize::try_from(FETCH_PARTITION_MAX_BYTES).unwrap();
+    let mut page = BytesMut::from(encode(&[record(3, false)]).as_ref());
+    let mut large = record(4, false);
+    large.value = Some(Bytes::from(vec![42; limit]));
+    let tail = encode(&[large]);
+    page.extend_from_slice(&tail[..limit - page.len()]);
+    assert_progress(Some(page.freeze()), 3, 4, &[3]).await;
+}
+
+#[tokio::test]
 async fn empty_compacted_batch_advances_next_fetch_and_commit_without_messages() {
     assert_progress(Some(empty_batch(7, 4)), 7, 12, &[]).await;
 }

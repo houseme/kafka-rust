@@ -564,8 +564,15 @@ impl Consumer {
                         {
                             return Err(Error::codec());
                         }
-                        data.messages
-                            .retain(|message| message.offset >= current.offset);
+                        // The decoder verified strict offset ordering. A
+                        // matching first record means the entire batch fits.
+                        if data
+                            .messages
+                            .first()
+                            .is_some_and(|m| m.offset < current.offset)
+                        {
+                            data.messages.retain(|m| m.offset >= current.offset);
+                        }
                     }
                 }
             }
@@ -1978,8 +1985,7 @@ mod offset_wire_tests {
     use std::time::Duration;
 
     enum Action {
-        Fetch(Vec<i64>, i64),
-        RawFetch(Bytes, i64),
+        Fetch(FetchResponse),
         Commit(i16),
         MalformedCommit(bool),
     }
@@ -2010,29 +2016,13 @@ mod offset_wire_tests {
             }
             for action in actions {
                 match action {
-                    Action::Fetch(offsets, highwatermark) => {
+                    Action::Fetch(response) => {
                         let (header, request) =
                             read_request::<FetchRequest>(&mut stream, ApiKey::Fetch);
                         observed
                             .fetched
                             .push(request.topics[0].partitions[0].fetch_offset);
-                        write_response(
-                            &mut stream,
-                            &header,
-                            &fetch_response(offsets, highwatermark),
-                        );
-                    }
-                    Action::RawFetch(records, highwatermark) => {
-                        let (header, request) =
-                            read_request::<FetchRequest>(&mut stream, ApiKey::Fetch);
-                        observed
-                            .fetched
-                            .push(request.topics[0].partitions[0].fetch_offset);
-                        write_response(
-                            &mut stream,
-                            &header,
-                            &raw_fetch_response(records, highwatermark),
-                        );
+                        write_response(&mut stream, &header, &response);
                     }
                     Action::Commit(error) => {
                         let (header, request) =
@@ -2354,11 +2344,11 @@ mod offset_wire_tests {
         let (consumer, server) = mock_consumer(
             Some(-1),
             vec![
-                Action::RawFetch(control_batch(10), 100),
-                Action::RawFetch(empty_compacted_batch(11, 4), 100),
-                Action::RawFetch(records.freeze(), 100),
+                Action::Fetch(raw_fetch_response(control_batch(10), 100)),
+                Action::Fetch(raw_fetch_response(empty_compacted_batch(11, 4), 100)),
+                Action::Fetch(raw_fetch_response(records.freeze(), 100)),
                 Action::Commit(0),
-                Action::Fetch(Vec::new(), 23),
+                Action::Fetch(fetch_response(Vec::new(), 23)),
             ],
         );
         let mut consumer = consumer.unwrap();
@@ -2398,12 +2388,43 @@ mod offset_wire_tests {
     }
 
     #[test]
+    fn tcp_partition_limit_resumes_at_the_first_incomplete_batch() {
+        let mut first = fetch_response(vec![0, 1], 4);
+        let second = fetch_response(vec![2, 3], 4);
+        let records = first.responses[0].partitions[0].records.take().unwrap();
+        let tail = second.responses[0].partitions[0].records.as_ref().unwrap();
+        let mut page = BytesMut::from(records.as_ref());
+        page.extend_from_slice(&tail[..17]);
+        let limit = i32::try_from(page.len()).unwrap();
+        first.responses[0].partitions[0].records = Some(page.freeze());
+        let (consumer, server) =
+            mock_consumer(None, vec![Action::Fetch(first), Action::Fetch(second)]);
+        let mut consumer = consumer.unwrap();
+        consumer
+            .state
+            .fetch_offsets
+            .values_mut()
+            .next()
+            .unwrap()
+            .max_bytes = limit;
+        for expected in [[0, 1], [2, 3]] {
+            let page = consumer.poll().unwrap();
+            let messages = page.iter_ref().next().unwrap().messages();
+            assert_eq!(
+                messages.iter().map(|m| m.offset).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        assert_eq!(server.join().unwrap().fetched, [0, 2]);
+    }
+
+    #[test]
     fn tcp_valid_batch_before_requested_offset_neither_rolls_back_nor_grows_buffer() {
         let (consumer, server) = mock_consumer(
             None,
             vec![
-                Action::RawFetch(empty_compacted_batch(10, 4), 100),
-                Action::Fetch(Vec::new(), 20),
+                Action::Fetch(raw_fetch_response(empty_compacted_batch(10, 4), 100)),
+                Action::Fetch(fetch_response(Vec::new(), 20)),
             ],
         );
         let mut consumer = consumer.unwrap();
@@ -2419,8 +2440,8 @@ mod offset_wire_tests {
         let (consumer, server) = mock_consumer(
             None,
             vec![
-                Action::Fetch(Vec::new(), 100),
-                Action::Fetch(Vec::new(), 100),
+                Action::Fetch(fetch_response(Vec::new(), 100)),
+                Action::Fetch(fetch_response(Vec::new(), 100)),
             ],
         );
         let mut consumer = consumer.unwrap();
@@ -2786,12 +2807,32 @@ mod offset_wire_tests {
     }
 
     #[test]
+    fn top_level_fetch_errors_do_not_deliver_records_or_advance_the_cursor() {
+        let (consumer, server) = mock_consumer(
+            None,
+            vec![
+                Action::Fetch(fetch_response(vec![5, 6], 7).with_error_code(7)),
+                Action::Fetch(FetchResponse::default().with_error_code(70)),
+                Action::Fetch(fetch_response(vec![5], 6)),
+            ],
+        );
+        let mut consumer = consumer.unwrap();
+        consumer.seek("t", 0, 5).unwrap();
+        for expected in [KafkaCode::RequestTimedOut, KafkaCode::Unknown] {
+            assert!(matches!(consumer.poll(), Err(Error::Kafka(code)) if code == expected));
+        }
+        let sets = consumer.poll().unwrap();
+        assert_eq!(sets.iter_ref().next().unwrap().messages()[0].offset, 5);
+        assert_eq!(server.join().unwrap().fetched, [5, 5, 5]);
+    }
+
+    #[test]
     fn tcp_poll_filters_a_whole_batch_and_next_request_uses_its_end() {
         let (consumer, server) = mock_consumer(
             None,
             vec![
-                Action::Fetch(vec![0, 1, 2, 3, 4, 5], 6),
-                Action::Fetch(Vec::new(), 6),
+                Action::Fetch(fetch_response(vec![0, 1, 2, 3, 4, 5], 6)),
+                Action::Fetch(fetch_response(Vec::new(), 6)),
             ],
         );
         let mut consumer = consumer.unwrap();
@@ -2814,8 +2855,10 @@ mod offset_wire_tests {
     #[test]
     fn tcp_invalid_record_offsets_are_rejected_even_in_a_batch_prefix() {
         for invalid in [-1, i64::MIN, i64::MAX] {
-            let (consumer, server) =
-                mock_consumer(None, vec![Action::Fetch(vec![invalid, 11], 30)]);
+            let (consumer, server) = mock_consumer(
+                None,
+                vec![Action::Fetch(fetch_response(vec![invalid, 11], 30))],
+            );
             let mut consumer = consumer.unwrap();
             consumer.seek("t", 0, 10).unwrap();
             assert!(matches!(

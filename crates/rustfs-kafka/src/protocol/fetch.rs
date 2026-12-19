@@ -196,9 +196,11 @@ pub fn build_fetch_request(
 /// in each partition's data result. Control records are excluded from application
 /// messages. Decoder panics become codec errors. Use
 /// [`convert_fetch_response_with_progress`] when advancing a consumer position.
+/// Check the top-level error code before conversion. It overrides all returned
+/// partitions, but an empty response has no partition to carry the error.
 #[must_use]
 pub fn convert_fetch_response(kp_resp: FetchResponse, correlation_id: i32) -> OwnedFetchResponse {
-    convert_fetch_response_inner::<false>(kp_resp, correlation_id).into_owned()
+    convert_fetch_response_inner::<false>(kp_resp, correlation_id, &[]).into_owned()
 }
 
 /// Converts a generated response while preserving verified batch progress.
@@ -208,19 +210,35 @@ pub fn convert_fetch_response(kp_resp: FetchResponse, correlation_id: i32) -> Ow
 /// decompression, exact record framing, batch bounds, and offset ordering checks.
 /// A corrupt tail removes the entire partition's messages and progress. The high
 /// watermark never serves as a replacement for a batch's next offset.
+/// As with [`convert_fetch_response`], check the top-level error before conversion.
 #[must_use]
 pub fn convert_fetch_response_with_progress(
     kp_resp: FetchResponse,
     correlation_id: i32,
 ) -> FetchResponseWithProgress {
-    convert_fetch_response_inner::<true>(kp_resp, correlation_id)
+    convert_fetch_response_inner::<true>(kp_resp, correlation_id, &[])
+}
+
+/// A broker can cut the last batch at the requested partition byte limit.
+/// Only the two clients know the actual limits and the requested positions.
+#[doc(hidden)]
+#[must_use]
+pub fn convert_fetch_response_for_request(
+    response: FetchResponse,
+    correlation_id: i32,
+    requested: &[(&str, i32, i64, i32)],
+) -> FetchResponseWithProgress {
+    convert_fetch_response_inner::<true>(response, correlation_id, requested)
 }
 
 fn convert_fetch_response_inner<const WITH_PROGRESS: bool>(
     kp_resp: FetchResponse,
     correlation_id: i32,
+    requested: &[(&str, i32, i64, i32)],
 ) -> FetchResponseWithProgress {
+    let mut limits = None;
     let mut topics = Vec::with_capacity(kp_resp.responses.len());
+    let fetch_error = Error::from_protocol(kp_resp.error_code).map(Arc::new);
     let mut next_offsets = if WITH_PROGRESS {
         Vec::with_capacity(kp_resp.responses.len())
     } else {
@@ -235,7 +253,9 @@ fn convert_fetch_response_inner<const WITH_PROGRESS: bool>(
             Vec::new()
         };
         for partition in topic.partitions {
-            let (data, next_offset) = if partition.error_code != 0 {
+            let (data, next_offset) = if let Some(error) = &fetch_error {
+                (Err(Arc::clone(error)), None)
+            } else if partition.error_code != 0 {
                 (
                     Err(Arc::new(Error::TopicPartitionError {
                         topic_name: topic_name.clone(),
@@ -246,7 +266,28 @@ fn convert_fetch_response_inner<const WITH_PROGRESS: bool>(
                     None,
                 )
             } else {
-                match decode_partition_records(partition.records, partition.high_watermark) {
+                // Build the lookup lazily. Most responses end on a batch boundary.
+                let can_resume = |bytes: usize, next: i64| {
+                    if requested.is_empty() || next >= partition.high_watermark {
+                        return false;
+                    }
+                    let limits = limits.get_or_insert_with(|| {
+                        requested
+                            .iter()
+                            .map(|&(name, id, offset, max)| ((name, id), (offset, max)))
+                            .collect::<std::collections::HashMap<_, _>>()
+                    });
+                    limits
+                        .get(&(topic_name.as_str(), partition.partition_index))
+                        .is_some_and(|&(offset, max)| {
+                            next > offset && usize::try_from(max) == Ok(bytes)
+                        })
+                };
+                match decode_partition_records(
+                    partition.records,
+                    partition.high_watermark,
+                    can_resume,
+                ) {
                     Ok((data, next_offset)) => (Ok(data), next_offset),
                     Err(error) => (Err(error), None),
                 }
@@ -280,6 +321,7 @@ fn convert_fetch_response_inner<const WITH_PROGRESS: bool>(
 fn decode_partition_records(
     records: Option<Bytes>,
     high_watermark: i64,
+    can_resume: impl FnOnce(usize, i64) -> bool,
 ) -> Result<(OwnedData, Option<i64>), Arc<Error>> {
     let records_bytes = records.unwrap_or_default();
     if records_bytes.is_empty() {
@@ -292,7 +334,7 @@ fn decode_partition_records(
         ));
     }
 
-    let decoded = decode_records_safe(records_bytes).map_err(Arc::new)?;
+    let decoded = decode_records_safe(records_bytes, can_resume).map_err(Arc::new)?;
 
     Ok((
         OwnedData {
@@ -308,24 +350,36 @@ struct DecodedRecords {
     next_offset: Option<i64>,
 }
 
-fn decode_record_batches(mut records: Bytes) -> Result<DecodedRecords, Error> {
+fn decode_record_batches(
+    mut records: Bytes,
+    can_resume: impl FnOnce(usize, i64) -> bool,
+) -> Result<DecodedRecords, Error> {
+    let received = records.len();
     let mut messages = Vec::new();
     let mut next_offset = None;
-    let mut previous_record_offset = None;
     // Each partition can contain several batches, including empty batches left
     // by compaction. Decode all of them before accepting the partition data.
     while !records.is_empty() {
-        let (base_offset, batch_next_offset, record_count) = batch_offset_bounds(&records)?;
-        if next_offset.is_some_and(|previous_next| base_offset < previous_next) {
+        // Kafka slices its log by bytes. Never use a partial header for
+        // progress, and never suppress a CRC or decoding error in a full batch.
+        if let Some(next) = next_offset
+            && incomplete_batch(&records, next)
+        {
+            if !can_resume(received, next) {
+                return Err(Error::codec());
+            }
+            break;
+        }
+        let bounds = batch_bounds(&records)?;
+        if next_offset.is_some_and(|previous_next| bounds.base_offset < previous_next) {
             return Err(Error::codec());
         }
         let record_set = RecordBatchDecoder::decode_with_custom_compression(
             &mut records,
             Some(|bytes: &mut Bytes, codec| {
                 let checked = |decoded: &mut Bytes| {
-                    validate_record_frames(decoded.clone(), record_count)
-                        .map_err(std::io::Error::other)?;
-                    Ok(decoded.clone())
+                    validate_record_frames(decoded, &bounds).map_err(std::io::Error::other)?;
+                    Ok(std::mem::take(decoded))
                 };
                 match codec {
                     RecordCompression::None => compression::None::decompress(bytes, checked),
@@ -354,15 +408,11 @@ fn decode_record_batches(mut records: Bytes) -> Result<DecodedRecords, Error> {
             .first()
             .is_some_and(|record| record.control)
         {
-            messages.reserve(record_set.records.len());
+            messages
+                .try_reserve(record_set.records.len())
+                .map_err(|_| Error::codec())?;
         }
         for record in record_set.records {
-            if !(base_offset..batch_next_offset).contains(&record.offset)
-                || previous_record_offset.is_some_and(|previous| record.offset <= previous)
-            {
-                return Err(Error::codec());
-            }
-            previous_record_offset = Some(record.offset);
             if !record.control {
                 messages.push(OwnedMessage {
                     offset: record.offset,
@@ -371,7 +421,7 @@ fn decode_record_batches(mut records: Bytes) -> Result<DecodedRecords, Error> {
                 });
             }
         }
-        next_offset = Some(batch_next_offset);
+        next_offset = Some(bounds.next_offset);
     }
     Ok(DecodedRecords {
         messages,
@@ -379,7 +429,32 @@ fn decode_record_batches(mut records: Bytes) -> Result<DecodedRecords, Error> {
     })
 }
 
-fn batch_offset_bounds(records: &[u8]) -> Result<(i64, i64, i32), Error> {
+fn incomplete_batch(records: &[u8], next: i64) -> bool {
+    // The cut may fall inside the base offset or length field.
+    let Some(base) = records.first_chunk::<8>() else {
+        return records[0] < 0x80 && records >= &next.to_be_bytes()[..records.len()];
+    };
+    if i64::from_be_bytes(*base) < next {
+        return false;
+    }
+    let Some(length) = records[8..].first_chunk::<4>() else {
+        return records.get(8).is_none_or(|byte| *byte < 0x80);
+    };
+    let size = i32::from_be_bytes(*length);
+    // The length excludes the 12-byte prefix of the 61-byte v2 header.
+    (49..=i32::MAX - 12).contains(&size)
+        && usize::try_from(size).is_ok_and(|len| len > records.len() - 12)
+        && records.get(16).is_none_or(|magic| *magic == 2)
+}
+
+struct BatchBounds {
+    base_offset: i64,
+    next_offset: i64,
+    first_timestamp: i64,
+    record_count: i32,
+}
+
+fn batch_bounds(records: &[u8]) -> Result<BatchBounds, Error> {
     // The SDK currently supports only magic=2. Preserve its existing codec
     // rejection of legacy and unknown magic without assuming a v2 header size.
     if records.get(16) != Some(&2) || records.len() < 61 {
@@ -387,35 +462,53 @@ fn batch_offset_bounds(records: &[u8]) -> Result<(i64, i64, i32), Error> {
     }
     let base_offset = i64::from_be_bytes(records[..8].try_into().map_err(|_| Error::codec())?);
     let last_delta = i32::from_be_bytes(records[23..27].try_into().map_err(|_| Error::codec())?);
+    let first_timestamp =
+        i64::from_be_bytes(records[27..35].try_into().map_err(|_| Error::codec())?);
     let record_count = i32::from_be_bytes(records[57..61].try_into().map_err(|_| Error::codec())?);
-    if base_offset < 0 || last_delta < 0 {
+    if base_offset < 0
+        || last_delta < 0
+        || record_count < 0
+        || record_count.saturating_sub(1) > last_delta
+    {
         return Err(Error::codec());
     }
     let next_offset = base_offset
         .checked_add(i64::from(last_delta))
         .and_then(|last| last.checked_add(1))
         .ok_or_else(Error::codec)?;
-    Ok((base_offset, next_offset, record_count))
+    Ok(BatchBounds {
+        base_offset,
+        next_offset,
+        first_timestamp,
+        record_count,
+    })
 }
 
-fn validate_record_frames(mut bytes: Bytes, record_count: i32) -> Result<(), Error> {
-    if record_count < 0 {
+fn validate_record_frames(mut bytes: &[u8], bounds: &BatchBounds) -> Result<(), Error> {
+    // Six mandatory fields and at least one size byte per record.
+    if usize::try_from(bounds.record_count).map_err(|_| Error::codec())? > bytes.len() / 7 {
         return Err(Error::codec());
     }
     // The SDK checks record contents, but does not reject bytes left within a
     // record or after the declared count. Check both boundaries before its
     // count-based Vec reservation so a header cursor cannot skip hidden records.
-    for _ in 0..record_count {
+    let mut previous_delta = -1;
+    for _ in 0..bounds.record_count {
         let size = read_record_varint(&mut bytes)?;
         let size = usize::try_from(size).map_err(|_| Error::codec())?;
         // Even null key/value and zero headers require these six field bytes.
         if size < 6 {
             return Err(Error::codec());
         }
-        if size > bytes.len() {
+        let (frame, rest) = bytes.split_at_checked(size).ok_or_else(Error::codec)?;
+        let delta = validate_record_frame(frame, bounds.first_timestamp)?;
+        // Batch ranges cannot overlap, so strictly increasing deltas within
+        // this range establish ordering across the whole partition.
+        if delta <= previous_delta || i64::from(delta) >= bounds.next_offset - bounds.base_offset {
             return Err(Error::codec());
         }
-        validate_record_frame(bytes.split_to(size))?;
+        previous_delta = delta;
+        bytes = rest;
     }
     if !bytes.is_empty() {
         return Err(Error::codec());
@@ -423,10 +516,17 @@ fn validate_record_frames(mut bytes: Bytes, record_count: i32) -> Result<(), Err
     Ok(())
 }
 
-fn validate_record_frame(mut frame: Bytes) -> Result<(), Error> {
+fn validate_record_frame(mut frame: &[u8], first_timestamp: i64) -> Result<i32, Error> {
     let _attributes = frame.try_get_u8().map_err(|_| Error::codec())?;
-    let _timestamp_delta = read_record_unsigned_varint(&mut frame, 10, 1)?;
-    let _offset_delta = read_record_varint(&mut frame)?;
+    // The SDK adds both deltas directly. Check the sums before decoding so
+    // debug and release builds reject the same out-of-range records.
+    let raw = read_record_unsigned_varint(&mut frame, 10, 1)?;
+    let magnitude = i64::try_from(raw >> 1).map_err(|_| Error::codec())?;
+    let delta = if raw & 1 == 0 { magnitude } else { !magnitude };
+    first_timestamp
+        .checked_add(delta)
+        .ok_or_else(Error::codec)?;
+    let offset_delta = read_record_varint(&mut frame)?;
     skip_nullable_record_bytes(&mut frame)?;
     skip_nullable_record_bytes(&mut frame)?;
     let header_count = read_record_varint(&mut frame)?;
@@ -441,10 +541,10 @@ fn validate_record_frame(mut frame: Bytes) -> Result<(), Error> {
     if !frame.is_empty() {
         return Err(Error::codec());
     }
-    Ok(())
+    Ok(offset_delta)
 }
 
-fn read_record_varint(frame: &mut Bytes) -> Result<i32, Error> {
+fn read_record_varint(frame: &mut &[u8]) -> Result<i32, Error> {
     let value = read_record_unsigned_varint(frame, 5, 0x0f)?;
     let magnitude = i32::try_from(value >> 1).map_err(|_| Error::codec())?;
     Ok(if value & 1 == 0 {
@@ -457,7 +557,7 @@ fn read_record_varint(frame: &mut Bytes) -> Result<i32, Error> {
 // The SDK's primitive Decoder trait is private. This bounded framing reader
 // only advances numeric field boundaries; the SDK still parses their contents.
 fn read_record_unsigned_varint(
-    frame: &mut Bytes,
+    frame: &mut &[u8],
     max_bytes: u32,
     final_mask: u8,
 ) -> Result<u64, Error> {
@@ -475,7 +575,7 @@ fn read_record_unsigned_varint(
     Err(Error::codec())
 }
 
-fn skip_nullable_record_bytes(frame: &mut Bytes) -> Result<(), Error> {
+fn skip_nullable_record_bytes(frame: &mut &[u8]) -> Result<(), Error> {
     let length = read_record_varint(frame)?;
     if length == -1 {
         return Ok(());
@@ -483,7 +583,7 @@ fn skip_nullable_record_bytes(frame: &mut Bytes) -> Result<(), Error> {
     skip_record_bytes(frame, length)
 }
 
-fn skip_record_bytes(frame: &mut Bytes, length: i32) -> Result<(), Error> {
+fn skip_record_bytes(frame: &mut &[u8], length: i32) -> Result<(), Error> {
     let length = usize::try_from(length).map_err(|_| Error::codec())?;
     if length > frame.len() {
         return Err(Error::codec());
@@ -506,9 +606,12 @@ fn disabled_codec_error(codec: RecordCompression) -> std::io::Error {
 }
 
 /// Decode all fetched record batches, mapping decoder panics to codec errors.
-fn decode_records_safe(records: Bytes) -> Result<DecodedRecords, crate::error::Error> {
+fn decode_records_safe(
+    records: Bytes,
+    can_resume: impl FnOnce(usize, i64) -> bool,
+) -> Result<DecodedRecords, crate::error::Error> {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        decode_record_batches(records)
+        decode_record_batches(records, can_resume)
     }));
     match result {
         Ok(r) => r,
@@ -720,7 +823,7 @@ mod tests {
         batches.extend_from_slice(&encoded_records(KpCompression::None, 5));
         let batches = batches.freeze();
 
-        let data = decode_partition_records(Some(batches.clone()), 6)
+        let data = decode_partition_records(Some(batches.clone()), 6, |_, _| false)
             .unwrap()
             .0;
         assert_eq!(data.highwatermark_offset, 6);
@@ -731,7 +834,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             [4, 5]
         );
-        assert_eq!(decode_records_safe(batches).unwrap().messages.len(), 2);
+        assert_eq!(
+            decode_records_safe(batches, |_, _| false)
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -745,7 +854,7 @@ mod tests {
         let mut batches = bytes::BytesMut::from(&empty_batch[..]);
         batches.extend_from_slice(&encoded_records(KpCompression::None, 5));
 
-        let data = decode_partition_records(Some(batches.freeze()), 6)
+        let data = decode_partition_records(Some(batches.freeze()), 6, |_, _| false)
             .unwrap()
             .0;
         assert_eq!(data.messages.len(), 1);
@@ -763,8 +872,8 @@ mod tests {
             batches.extend_from_slice(&tail);
             let batches = batches.freeze();
 
-            assert!(decode_partition_records(Some(batches.clone()), 6).is_err());
-            assert!(decode_records_safe(batches).is_err());
+            assert!(decode_partition_records(Some(batches.clone()), 6, |_, _| false).is_err());
+            assert!(decode_records_safe(batches, |_, _| false).is_err());
         }
     }
 
@@ -776,7 +885,7 @@ mod tests {
         }
         assert!(batches.len() > 1_048_576);
 
-        let data = decode_partition_records(Some(batches.freeze()), 16_384)
+        let data = decode_partition_records(Some(batches.freeze()), 16_384, |_, _| false)
             .unwrap()
             .0;
         assert_eq!(data.messages.len(), 16_384);
@@ -803,7 +912,7 @@ mod tests {
             ));
         }
 
-        let data = decode_partition_records(Some(batches.freeze()), 5)
+        let data = decode_partition_records(Some(batches.freeze()), 5, |_, _| false)
             .unwrap()
             .0;
         assert_eq!(data.messages.len(), 5);

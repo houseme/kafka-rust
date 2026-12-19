@@ -132,8 +132,15 @@ fn fetch_messages_inner(
             api_version,
         )
         .map_err(|e| e.with_broker_context(host, "Fetch"))?;
-        let owned =
-            crate::protocol::fetch::convert_fetch_response_with_progress(kp_resp, correlation_id);
+        // A failed Fetch can omit all targets or include unusable records.
+        if let Some(error) = Error::from_protocol(kp_resp.error_code) {
+            return Err(error);
+        }
+        let owned = crate::protocol::fetch::convert_fetch_response_for_request(
+            kp_resp,
+            correlation_id,
+            &partitions,
+        );
         if let Err(error) = validate_response_targets(owned.response(), &partitions) {
             let _ = conn.shutdown();
             return Err(error.with_broker_context(host, "Fetch"));

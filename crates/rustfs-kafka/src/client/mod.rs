@@ -92,6 +92,8 @@ pub use crate::utils::{broker_endpoint, broker_tls_host};
 /// These types own their data (no lifetimes) and are returned by
 /// `KafkaClient::fetch_messages_kp`.
 pub mod fetch_kp {
+    #[doc(hidden)]
+    pub use crate::protocol::fetch::convert_fetch_response_for_request;
     pub use crate::protocol::fetch::{
         FetchProgress, FetchResponseWithProgress, OwnedData, OwnedFetchResponse, OwnedMessage,
         OwnedPartition, OwnedTopic, convert_fetch_response, convert_fetch_response_with_progress,

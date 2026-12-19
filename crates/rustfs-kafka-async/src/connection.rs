@@ -15,7 +15,7 @@ use kafka_protocol::messages::{
 use kafka_protocol::protocol::StrBytes;
 use pbkdf2::pbkdf2_hmac_array;
 use rand::distr::{Alphanumeric, SampleString};
-use rustfs_kafka::client::{SaslConfig, SecurityConfig, TlsConfig};
+use rustfs_kafka::client::{SaslConfig, SecurityConfig, TlsConfig, reserve_response_chunk};
 use rustfs_kafka::error::{ConnectionError, Error, KafkaCode, ProtocolError, Result};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
@@ -289,13 +289,13 @@ async fn read_exact_bytes(reader: &mut (impl AsyncRead + Unpin), n: usize) -> Re
     }
     let limit = u64::try_from(n).map_err(|_| Error::Protocol(ProtocolError::Codec))?;
     let mut buf = Vec::new();
-    buf.try_reserve_exact(n).map_err(|error| {
-        to_io_connection_error(io::Error::new(io::ErrorKind::OutOfMemory, error))
-    })?;
     // Allocator capacity may exceed n. Limit the reader rather than exposing
     // all spare capacity to the socket and consuming bytes from the next frame.
     let mut reader = reader.take(limit);
     while buf.len() < n {
+        if buf.len() == buf.capacity() {
+            reserve_response_chunk(&mut buf, n)?;
+        }
         match reader.read_buf(&mut buf).await {
             Ok(0) => {
                 return Err(to_io_connection_error(io::Error::new(
@@ -1382,6 +1382,22 @@ mod tests {
             &b"def"[..]
         );
         checked(server).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn large_response_preserves_the_following_frame_across_buffer_growth() {
+        let size = 3 * 1024 * 1024 + 7;
+        let mut data = vec![0x42; size];
+        data.extend_from_slice(b"next");
+        let mut reader = data.as_slice();
+        let frame = read_exact_bytes(&mut reader, size).await.unwrap();
+        assert_eq!(frame, &data[..size]);
+        assert_eq!(reader, b"next");
+        let mut short = &data[..size - 1];
+        assert!(matches!(
+            read_exact_bytes(&mut short, size).await,
+            Err(Error::Connection(ConnectionError::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
     }
 
     #[tokio::test]

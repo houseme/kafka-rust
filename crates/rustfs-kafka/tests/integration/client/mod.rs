@@ -76,8 +76,44 @@ fn test_kafka_client_load_metadata() {
     assert_eq!(correct_topic_partitions, topic_partitions);
 }
 
-/// Tests:
-///
+#[test]
+fn fetch_partition_byte_limit_keeps_complete_batches_and_resumes_at_the_next_offset() {
+    let mut client = new_ready_kafka_client();
+    let topic = TEST_TOPIC_NAME;
+    let start = client
+        .fetch_topic_offsets(topic, FetchOffset::Latest)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.partition == 0)
+        .unwrap()
+        .offset;
+    // Separate Produce calls force two batches. Even compressed, the second
+    // exceeds the bytes left after the first batch in a 192-byte Fetch page.
+    let large: Vec<u8> = (0..=255).cycle().take(2048).collect();
+    let values = [b"first".as_slice(), large.as_slice()];
+    for value in values {
+        let acks = client
+            .produce_messages(
+                RequiredAcks::All,
+                Duration::from_secs(5),
+                [ProduceMessage::new(topic, 0, None, Some(value))],
+            )
+            .unwrap();
+        assert!(acks[0].partition_confirms[0].offset.is_ok());
+    }
+    for (offset, limit, expected) in [(start, 192, values[0]), (start + 1, 4096, values[1])] {
+        let pages = client
+            .fetch_messages_for_partition(
+                &FetchPartition::new(topic, 0, offset).with_max_bytes(limit),
+            )
+            .unwrap();
+        let data = pages[0].topics[0].partitions[0].data().unwrap();
+        assert_eq!(data.messages.len(), 1);
+        assert_eq!(data.messages[0].offset, offset);
+        assert_eq!(data.messages[0].value.as_ref(), expected);
+    }
+}
+
 /// * KafkaClient::produce_messages
 /// * KafkaClient::fetch_messages
 /// * KafkaClient::fetch_offsets

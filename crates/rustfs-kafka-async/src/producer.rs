@@ -1,16 +1,14 @@
 //! Async producer for sending messages to Kafka.
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use indexmap::IndexMap;
 use kafka_protocol::messages::{
     ApiKey, MetadataRequest, MetadataResponse, ProduceRequest, ProduceResponse, RequestHeader,
     TopicName, metadata_request::MetadataRequestTopic,
 };
 use kafka_protocol::protocol::StrBytes;
-use kafka_protocol::records::{
-    Record as KpRecord, RecordBatchEncoder, RecordEncodeOptions, TimestampType,
-};
-use rustfs_kafka::client::{Compression, RequiredAcks, SecurityConfig};
+use kafka_protocol::records::{Record as KpRecord, TimestampType};
+use rustfs_kafka::client::{Compression, RequiredAcks, SecurityConfig, encode_produce_partition};
 use rustfs_kafka::error::{ConnectionError, Error, KafkaCode, ProtocolError, Result};
 use rustfs_kafka::producer::{AsBytes, Record};
 use std::collections::HashMap;
@@ -370,7 +368,12 @@ impl NativeProducer {
         client.ensure_connected().await?;
 
         let mut brokers = IndexMap::<String, BrokerRecords<'_>>::new();
-        for record in records {
+        // Only explicitly targeted neighbours share a route. A negative
+        // partition must advance round robin once for every input record.
+        for run in records
+            .chunk_by(|a, b| a.partition >= 0 && a.partition == b.partition && a.topic == b.topic)
+        {
+            let record = &run[0];
             let (partition, leader_host) =
                 resolve_partition_and_leader(client, routing, record.topic, record.partition)
                     .await?;
@@ -378,7 +381,7 @@ impl NativeProducer {
                 Some(index) => &mut brokers[index],
                 None => brokers.entry(leader_host.to_owned()).or_default(),
             };
-            add_record_to_broker(broker, partition, record, timestamp)?;
+            add_records_to_broker(broker, partition, run, timestamp)?;
         }
 
         let client_id = StrBytes::from_string(client.client_id().to_owned());
@@ -485,43 +488,48 @@ async fn send_prepared_produce_requests(
     Ok(())
 }
 
-fn add_record_to_broker<'a, K: AsBytes, V: AsBytes>(
+fn add_records_to_broker<'a, K: AsBytes, V: AsBytes>(
     broker: &mut BrokerRecords<'a>,
     partition: i32,
-    record: &Record<'a, K, V>,
+    run: &[Record<'a, K, V>],
     timestamp: i64,
 ) -> Result<()> {
     let records = broker
-        .entry(record.topic)
+        .entry(run[0].topic)
         .or_default()
         .entry(partition)
         .or_default();
-    let count = i32::try_from(records.len().saturating_add(1))
+    let end = i32::try_from(records.len().saturating_add(run.len()))
         .map_err(|_| Error::Protocol(ProtocolError::Codec))?;
-    let offset = count - 1;
-    let key = record.key.as_bytes();
-    let value = record.value.as_bytes();
-    records.push(KpRecord {
-        transactional: false,
-        control: false,
-        delete_horizon: false,
-        partition_leader_epoch: -1,
-        producer_id: -1,
-        producer_epoch: -1,
-        timestamp_type: TimestampType::Creation,
-        offset: i64::from(offset),
-        // Keep base_sequence=-1 while maintaining the encoder's offset/sequence
-        // relationship so all records in this partition form a single batch.
-        sequence: offset.wrapping_sub(1),
-        timestamp,
-        key: (!key.is_empty()).then(|| Bytes::copy_from_slice(key)),
-        value: (!value.is_empty()).then(|| Bytes::copy_from_slice(value)),
-        headers: record
-            .headers
-            .iter()
-            .map(|(key, value)| (StrBytes::from_string(key.clone()), Some(value.clone())))
-            .collect(),
-    });
+    let start = i32::try_from(records.len()).map_err(|_| Error::Protocol(ProtocolError::Codec))?;
+    records
+        .try_reserve(run.len())
+        .map_err(|_| Error::Protocol(ProtocolError::Codec))?;
+    for (offset, record) in (start..end).zip(run) {
+        let key = record.key.as_bytes();
+        let value = record.value.as_bytes();
+        records.push(KpRecord {
+            transactional: false,
+            control: false,
+            delete_horizon: false,
+            partition_leader_epoch: -1,
+            producer_id: -1,
+            producer_epoch: -1,
+            timestamp_type: TimestampType::Creation,
+            offset: i64::from(offset),
+            // Keep base_sequence=-1 while maintaining the encoder's offset/sequence
+            // relationship so all records in this partition form a single batch.
+            sequence: offset - 1,
+            timestamp,
+            key: (!key.is_empty()).then(|| Bytes::copy_from_slice(key)),
+            value: (!value.is_empty()).then(|| Bytes::copy_from_slice(value)),
+            headers: record
+                .headers
+                .iter()
+                .map(|(key, value)| (StrBytes::from_string(key.clone()), Some(value.clone())))
+                .collect(),
+        });
+    }
     Ok(())
 }
 
@@ -812,22 +820,11 @@ fn build_produce_request(
         .with_request_api_version(API_VERSION_PRODUCE)
         .with_correlation_id(correlation_id);
 
-    let options = RecordEncodeOptions {
-        version: 2,
-        compression: to_kp_compression(compression),
-    };
     let mut topic_data = Vec::with_capacity(topics.len());
     for (topic, partitions) in topics {
         let mut partition_data = Vec::with_capacity(partitions.len());
         for (partition, records) in partitions {
-            let mut buf = BytesMut::new();
-            RecordBatchEncoder::encode(&mut buf, &records, &options)
-                .map_err(|err| map_record_encode_error(&err.to_string()))?;
-            partition_data.push(
-                kafka_protocol::messages::produce_request::PartitionProduceData::default()
-                    .with_index(partition)
-                    .with_records(Some(buf.freeze())),
-            );
+            partition_data.push(encode_produce_partition(partition, &records, compression)?);
         }
         topic_data.push(
             kafka_protocol::messages::produce_request::TopicProduceData::default()
@@ -843,28 +840,6 @@ fn build_produce_request(
         .with_topic_data(topic_data);
 
     Ok((header, request))
-}
-
-fn to_kp_compression(c: Compression) -> kafka_protocol::records::Compression {
-    match c {
-        Compression::NONE => kafka_protocol::records::Compression::None,
-        Compression::GZIP => kafka_protocol::records::Compression::Gzip,
-        Compression::SNAPPY => kafka_protocol::records::Compression::Snappy,
-        Compression::LZ4 => kafka_protocol::records::Compression::Lz4,
-        Compression::ZSTD => kafka_protocol::records::Compression::Zstd,
-    }
-}
-
-fn map_record_encode_error(message: &str) -> Error {
-    if is_disabled_compression_feature_error(message) {
-        Error::Protocol(ProtocolError::UnsupportedCompression)
-    } else {
-        Error::Protocol(ProtocolError::Codec)
-    }
-}
-
-fn is_disabled_compression_feature_error(message: &str) -> bool {
-    message.contains("Support for") && message.contains("not enabled as a cargo feature")
 }
 
 fn to_millis_i32(d: Duration) -> Result<i32> {
@@ -885,7 +860,7 @@ fn no_host_reachable_error() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use bytes::Buf;
+    use bytes::{Buf, BytesMut};
     use kafka_protocol::messages::ResponseHeader;
     use kafka_protocol::messages::metadata_response::{
         MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
@@ -1512,7 +1487,7 @@ mod tests {
                             for partition in &topic.partition_data {
                                 let mut encoded = partition.records.clone().unwrap();
                                 let decoded = RecordBatchDecoder::decode(&mut encoded).unwrap();
-                                assert_eq!(decoded.compression, to_kp_compression(compression));
+                                assert_eq!(decoded.compression as i16, compression as i16);
                                 records.extend(decoded.records);
                             }
                         }
@@ -1747,7 +1722,7 @@ mod tests {
                 let partitions = &request.topic_data[0].partition_data;
                 assert_eq!(partitions.len(), 2);
                 assert_eq!(partitions[0].index, 0);
-                assert_partition_batch(&partitions[0], &["first", "third"]);
+                assert_partition_batch(&partitions[0], &["first", "third", "fourth", "fifth"]);
                 assert_eq!(partitions[1].index, 1);
                 assert_partition_batch(&partitions[1], &["second"]);
                 // Neither Produce request receives a response, and both share the socket.
@@ -1759,6 +1734,8 @@ mod tests {
                     batch_record("topic-a", -1, "first"),
                     batch_record("topic-a", -1, "second"),
                     batch_record("topic-a", -1, "third"),
+                    batch_record("topic-a", 0, "fourth"),
+                    batch_record("topic-a", 0, "fifth"),
                 ])
                 .await
                 .unwrap();
@@ -1918,7 +1895,7 @@ mod tests {
         let second_host = second.local_addr().unwrap().to_string();
         let large_record = Record::from_value("topic-large", vec![7u8; 1 << 20]);
         let mut broker = BrokerRecords::new();
-        add_record_to_broker(&mut broker, 0, &large_record, 0).unwrap();
+        add_records_to_broker(&mut broker, 0, &[large_record], 0).unwrap();
         let (large_header, mut large_request) = build_produce_request(
             2,
             &StrBytes::from_static_str("producer-test"),
@@ -2636,7 +2613,7 @@ mod tests {
                 .take()
                 .unwrap();
             let decoded = RecordBatchDecoder::decode(&mut records).unwrap();
-            assert_eq!(decoded.compression, to_kp_compression(compression));
+            assert_eq!(decoded.compression as i16, compression as i16);
             assert_eq!(decoded.records.len(), 3);
             assert!(
                 !records.has_remaining(),
@@ -2758,13 +2735,12 @@ mod tests {
 
     fn build_test_request(compression: Compression) -> Result<(RequestHeader, ProduceRequest)> {
         let mut broker = BrokerRecords::new();
-        for record in [
+        let records = [
             test_record(),
             test_record(),
             Record::from_key_value("topic-a", "", ""),
-        ] {
-            add_record_to_broker(&mut broker, 0, &record, 0)?;
-        }
+        ];
+        add_records_to_broker(&mut broker, 0, &records, 0)?;
         build_produce_request(
             1,
             &StrBytes::from_static_str("client-a"),

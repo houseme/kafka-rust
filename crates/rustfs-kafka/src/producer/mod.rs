@@ -57,7 +57,7 @@ pub use config::DEFAULT_REQUIRED_ACKS;
 use crate::client::KafkaClientInternals;
 use crate::client::{self, KafkaClient};
 use crate::error::{Error, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::slice::from_ref;
 
 use config::Config;
@@ -175,7 +175,7 @@ impl<P: Partitioner> Producer<P> {
         let client = &mut self.client;
         let config = &self.config;
         let expect_acks = config.required_acks != 0;
-        let mut expected = HashSet::new();
+        let mut expected = HashMap::new();
         let mut previous_target = None;
 
         let confirms = client.internal_produce_messages(
@@ -193,7 +193,7 @@ impl<P: Partitioner> Producer<P> {
                 if expect_acks {
                     let target = (m.topic, m.partition);
                     if previous_target != Some(target) {
-                        expected.insert(target);
+                        expected.insert(target, false);
                         previous_target = Some(target);
                     }
                 }
@@ -202,32 +202,36 @@ impl<P: Partitioner> Producer<P> {
         )?;
         if expect_acks
             && !recs.is_empty()
-            && let Err(error) = validate_produce_acknowledgements(&confirms, &expected)
+            && let Err(error) = validate_produce_acknowledgements(&confirms, &mut expected)
         {
-            client.invalidate_existing_produce_connections(expected.iter().copied());
+            client.invalidate_existing_produce_connections(expected.keys().copied());
             return Err(error);
         }
         Ok(confirms)
     }
 }
 
-fn validate_produce_acknowledgements(
-    confirms: &[ProduceConfirm],
-    expected: &HashSet<(&str, i32)>,
+fn validate_produce_acknowledgements<'a>(
+    confirms: &'a [ProduceConfirm],
+    expected: &mut HashMap<(&'a str, i32), bool>,
 ) -> Result<()> {
-    let mut acknowledged = HashSet::with_capacity(expected.len());
+    // Keep every target for connection retirement even on a late malformed ACK.
+    let mut remaining = expected.len();
     for topic in confirms {
         if topic.partition_confirms.is_empty() {
             return Err(Error::codec());
         }
         for partition in &topic.partition_confirms {
             let target = (topic.topic.as_str(), partition.partition);
-            if !expected.contains(&target) || !acknowledged.insert(target) {
+            let seen = expected.get_mut(&target).ok_or_else(Error::codec)?;
+            if *seen {
                 return Err(Error::codec());
             }
+            *seen = true;
+            remaining -= 1;
         }
     }
-    if acknowledged.len() != expected.len() {
+    if remaining != 0 {
         return Err(Error::codec());
     }
     Ok(())

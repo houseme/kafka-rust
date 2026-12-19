@@ -1,3 +1,4 @@
+use kafka_protocol::messages::produce_request::{PartitionProduceData, TopicProduceData};
 use kafka_protocol::messages::{ApiKey, ProduceRequest, ProduceResponse, RequestHeader, TopicName};
 use kafka_protocol::protocol::StrBytes;
 use kafka_protocol::records::{Record, RecordBatchEncoder, RecordEncodeOptions, TimestampType};
@@ -145,40 +146,18 @@ pub(crate) fn build_produce_request_with_options(
         }
     }
 
-    let topic_data: Vec<kafka_protocol::messages::produce_request::TopicProduceData> =
-        topic_map
-            .into_iter()
-            .map(|(topic_name, partitions)| {
-                let partition_data: Vec<
-                kafka_protocol::messages::produce_request::PartitionProduceData,
-            > = partitions
-                .into_iter()
-                .map(|(partition_idx, records)| {
-                    let mut buf = bytes::BytesMut::new();
-                    let options = RecordEncodeOptions {
-                        version: 2,
-                        compression: to_kp_compression(compression),
-                    };
-                    RecordBatchEncoder::encode(&mut buf, &records, &options).map_err(|err| {
-                        let message = err.to_string();
-                        map_record_encode_error(&message)
-                    })?;
-
-                    Ok(kafka_protocol::messages::produce_request::PartitionProduceData::default()
-                        .with_index(partition_idx)
-                        .with_records(Some(buf.freeze())))
-                })
-                .collect::<Result<_>>()?;
-
-                Ok(
-                    kafka_protocol::messages::produce_request::TopicProduceData::default()
-                        .with_name(TopicName::from(StrBytes::from_string(
-                            topic_name.to_owned(),
-                        )))
-                        .with_partition_data(partition_data),
-                )
-            })
-            .collect::<Result<_>>()?;
+    let mut topic_data = Vec::with_capacity(topic_map.len());
+    for (topic, partitions) in topic_map {
+        let mut partition_data = Vec::with_capacity(partitions.len());
+        for (partition, records) in partitions {
+            partition_data.push(encode_produce_partition(partition, &records, compression)?);
+        }
+        topic_data.push(
+            TopicProduceData::default()
+                .with_name(TopicName::from(StrBytes::from_string(topic.to_owned())))
+                .with_partition_data(partition_data),
+        );
+    }
 
     let request = ProduceRequest::default()
         .with_transactional_id(context.map(|context| {
@@ -191,6 +170,44 @@ pub(crate) fn build_produce_request_with_options(
         .with_topic_data(topic_data);
 
     Ok((header, request))
+}
+
+/// Shared wire encoder for already grouped sync and async producer records.
+#[doc(hidden)]
+pub fn encode_produce_partition(
+    partition: i32,
+    records: &[Record],
+    compression: Compression,
+) -> Result<PartitionProduceData> {
+    let mut buf = Vec::new();
+    if compression == Compression::NONE {
+        // V2 uses a 61-byte batch header. Budget for common short varints
+        // in addition to payloads. The codec still writes the actual lengths.
+        let mut capacity = 61usize;
+        for record in records {
+            capacity = capacity
+                .saturating_add(16)
+                .saturating_add(record.key.as_ref().map_or(0, bytes::Bytes::len))
+                .saturating_add(record.value.as_ref().map_or(0, bytes::Bytes::len));
+            for (key, value) in &record.headers {
+                capacity = capacity
+                    .saturating_add(4)
+                    .saturating_add(key.len())
+                    .saturating_add(value.as_ref().map_or(0, bytes::Bytes::len));
+            }
+        }
+        buf.try_reserve_exact(capacity)
+            .map_err(|_| Error::codec())?;
+    }
+    let options = RecordEncodeOptions {
+        version: 2,
+        compression: to_kp_compression(compression),
+    };
+    RecordBatchEncoder::encode(&mut buf, records, &options)
+        .map_err(|err| map_record_encode_error(&err.to_string()))?;
+    Ok(PartitionProduceData::default()
+        .with_index(partition)
+        .with_records(Some(buf.into())))
 }
 
 pub(crate) fn into_produce_confirmations(

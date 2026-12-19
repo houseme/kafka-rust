@@ -72,12 +72,17 @@ async fn main() -> rustfs_kafka::Result<()> {
   metadata. The failed send returns its broker error without an automatic resend. A leader discovered on the
   final allowed metadata refresh is used for the current send.
 - Native batches own each distinct broker host once and share the encoded client ID across request headers.
+  Adjacent records with the same explicit topic and partition share a lookup. Records without an explicit
+  partition advance round robin individually.
 - Consumers require a nonempty group ID and start from committed group offsets, using the configured fallback
   only when a partition has no committed offset. Metadata refreshes retain existing positions.
 - Failed or cancelled multi-broker polls do not advance offsets for messages that were not returned. A successful
   poll advances in-memory progress; commit after application processing succeeds.
 - Fetch decoding shares the sync implementation, consumes all record batches, and rejects corrupt or unsupported
   tails before offset publication. Poll grouping borrows cached host/topic names and avoids an intermediate vector.
+  A top-level Fetch error discards the response even when it includes valid partition records.
+  At the exact partition byte limit, a partial final batch is fetched again from the verified next offset
+  of the preceding complete batch.
 - Offset initialization retries coordinator migration/loading errors within the configured limit and invalidates
   the coordinator cache after the final failed attempt, preserving offsets and pending commits.
 - High-level Fetch validates all requested partitions and message offsets, filters older batch prefixes, and stores
@@ -99,7 +104,9 @@ async fn main() -> rustfs_kafka::Result<()> {
   and advances through verified empty or compacted batches. The batch cursor is independent of the high watermark.
 - Async Produce prepares every complete broker frame before sending any Produce request. ACK bookkeeping retains
   target identities, and completed writes release their frame before waiting for confirmations.
-- Exact reads fill reserved storage directly without zero-initializing the whole response, and stop at the requested
-  length so adjacent frames remain available to the following read.
+- Exact reads initially reserve up to 1 MiB and grow as bytes arrive. They stop at the requested length so
+  adjacent frames remain available to the following read.
+- The [roundtrip stress example](examples/roundtrip-stress.rs) reports batch latency and verifies records
+  through the sync client. Use a dedicated plaintext topic with one partition per worker and no other writers.
 - Secure integration coverage includes Docker end-to-end checks for SASL `PLAIN`, `SCRAM-SHA-256`, and `SCRAM-SHA-512`.
 - For full feature details, consult the root crate docs and `docs/usage-guide.md` in the repository.

@@ -1,6 +1,8 @@
 //! Public re-exports for the client module.
 
 pub use crate::compression::Compression;
+#[doc(hidden)]
+pub use crate::network::reserve_response_chunk;
 pub use crate::protocol::admin::{
     ACL_OPERATION_ALL, ACL_OPERATION_ALTER, ACL_OPERATION_ALTER_CONFIGS, ACL_OPERATION_ANY,
     ACL_OPERATION_CLUSTER_ACTION, ACL_OPERATION_CREATE, ACL_OPERATION_CREATE_TOKENS,
@@ -87,6 +89,8 @@ pub use crate::protocol::delete_topics::{
 };
 #[cfg(feature = "producer_timestamp")]
 pub use crate::protocol::produce::ProducerTimestamp;
+#[doc(hidden)]
+pub use crate::protocol::produce::encode_produce_partition;
 pub use crate::protocol::share_consumer::{
     ConsumerGroupHeartbeatOptions, ConsumerGroupHeartbeatResponseData, ForgottenShareFetchTopic,
     HeartbeatAssignment, HeartbeatTopicPartitions, SHARE_ACK_TYPE_ACCEPT, SHARE_ACK_TYPE_GAP,

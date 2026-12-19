@@ -24,7 +24,6 @@ const DEFAULT_SAMPLES: usize = 9;
 const ITERATIONS: u32 = 1_024;
 const MESSAGE_OFFSET: i64 = 41;
 const NEXT_OFFSET: i64 = MESSAGE_OFFSET + 1;
-const VARIANT: &str = "candidate";
 
 struct ProgressFixture {
     native: Box<NativeConsumer>,
@@ -153,6 +152,7 @@ fn verify_progress(fixture: &ProgressFixture, expected: i64) -> i64 {
 
 fn measure_case(
     runtime: &tokio::runtime::Runtime,
+    variant: &str,
     topics: usize,
     partitions: usize,
     samples: usize,
@@ -194,7 +194,7 @@ fn measure_case(
         );
         timings.push(elapsed);
         eprintln!(
-            "progress_cpu_sample variant={VARIANT} topics={topics} partitions={partitions} tp={} sample={sample} iterations={ITERATIONS} measured_ns={} checksum={checksum}",
+            "progress_cpu_sample variant={variant} topics={topics} partitions={partitions} tp={} sample={sample} iterations={ITERATIONS} measured_ns={} checksum={checksum}",
             fixture.keys.len(),
             elapsed.as_nanos()
         );
@@ -203,7 +203,7 @@ fn measure_case(
     let iterations = u128::from(ITERATIONS);
     let per_partition = iterations * u128::from(u32::try_from(fixture.keys.len()).unwrap());
     eprintln!(
-        "progress_cpu_summary variant={VARIANT} topics={topics} partitions={partitions} tp={} warmup={WARMUP} samples={samples} iterations={ITERATIONS} sample_median_ns={median} ns_per_publish={} ns_per_tp={}",
+        "progress_cpu_summary variant={variant} topics={topics} partitions={partitions} tp={} warmup={WARMUP} samples={samples} iterations={ITERATIONS} sample_median_ns={median} ns_per_publish={} ns_per_tp={}",
         fixture.keys.len(),
         decimal_rate(median, iterations),
         decimal_rate(median, per_partition)
@@ -239,12 +239,17 @@ fn native_consumer_progress_cpu_bench() {
             .expect("sample count must be a positive integer")
     });
     assert!(samples > 0, "sample count must be positive");
+    let variant = std::env::var("KAFKA_PROGRESS_BENCH_VARIANT").unwrap_or_else(|_| "local".into());
+    assert!(matches!(
+        variant.as_str(),
+        "baseline" | "candidate" | "local"
+    ));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     for (topics, partitions) in [(10, 100), (1, 1_000)] {
-        measure_case(&runtime, topics, partitions, samples);
+        measure_case(&runtime, &variant, topics, partitions, samples);
     }
 }
 

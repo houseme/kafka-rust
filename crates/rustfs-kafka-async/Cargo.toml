@@ -39,6 +39,10 @@ uuid.workspace = true
 kafka-protocol = { workspace = true, features = ["broker"] }
 tokio = { workspace = true, features = ["full"] }
 
+[[example]]
+name = "roundtrip-stress"
+test = true
+
 [features]
 default = ["metrics", "compression"]
 metrics = ["dep:metrics", "rustfs-kafka/metrics"]

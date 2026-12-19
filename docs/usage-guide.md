@@ -148,12 +148,24 @@ also requires that the partition be assigned before adding a dirty commit. If `O
 negative/unknown high watermark, `poll` returns the broker error and preserves fetch and retry state rather than
 turning the sentinel into a future Fetch offset.
 
-Sync transport writes complete request frames and flushes TCP/TLS before reading the response. Fetch decoding
-includes all record batches returned for a partition. Produce requests maintain contiguous relative offsets within
-each partition batch, including compressed batches.
+Sync transport writes complete request frames and flushes TCP/TLS before reading the response. Both transports
+reserve at most 1 MiB initially and grow the response buffer geometrically as it fills. A truncated stream
+therefore only needs space for the chunks reached so far. A full frame and decompressed records can still
+require more memory.
 
-Native async Fetch uses the same complete record decoder as sync Fetch. Empty compacted batches do not hide later
-batches; corrupt, truncated, or unsupported trailing batches fail the entire poll before progress is published.
+Both clients reject a nonzero top-level Fetch error before using any returned records. Unknown codes map to
+`KafkaCode::Unknown`. Callers using the low-level `convert_fetch_response` helpers directly should check
+`FetchResponse::error_code` first. A failed response exposes that error on each returned partition, but an
+empty response has nowhere to store it in the owned representation.
+
+Native async Fetch uses the same record decoder as sync Fetch. Empty compacted batches do not hide later
+batches. Kafka can end a partition's [log slice](https://github.com/apache/kafka/blob/4.2.0/storage/src/main/java/org/apache/kafka/storage/internals/log/LogSegment.java#L406-L421)
+inside a later batch. At the exact requested partition byte limit, the clients defer that fragment only when
+the verified complete batches advance the requested offset and the high watermark indicates more data.
+Consumers resume from the verified cursor. The fragment never contributes a message or an offset.
+An incomplete first batch, a short response below the limit, or a corrupt complete batch still fails the poll.
+The standalone conversion helpers lack request limits and reject incomplete tails.
+
 Poll request routing borrows cached broker/topic names instead of copying them for every partition. OffsetFetch
 coordinator errors (`NotCoordinatorForGroup`, `GroupCoordinatorNotAvailable`, `GroupLoadInProgress`) invalidate
 the coordinator cache, retry within the configured limit, and retain offsets and uncommitted progress. An exhausted
@@ -172,7 +184,8 @@ and trailing compacted batches, instead of relying on the last visible record or
 Sync consumption is still explicit: skipping a batch does not mark business messages consumed. Native async poll
 can commit the safe skipped position under its existing progress semantics.
 
-The adapter checks batch offset bounds and strictly increasing partition records while permitting compaction gaps.
+The adapter checks batch offset bounds, timestamp arithmetic and strictly increasing partition records while
+permitting compaction gaps. A timestamp delta that overflows the signed 64-bit sum is a codec error.
 SDK CRC/decompression and content parsing are retained; borrowed record framing checks also require complete body
 and individual record consumption before trusting a cursor. An invalid later batch rejects the entire partition,
 and no broker's progress is published when a poll fails. Existing owned DTO fields remain unchanged; the optional
@@ -209,6 +222,11 @@ in sync Produce batches. One clock sample applies to every broker and partition 
 transactional batches. The default `None` retains zero timestamps. Producers constructed from a client inherit
 its setting; the regular producer can override it with `with_timestamp`. `LogAppendTime` belongs to the broker's `message.timestamp.type` policy;
 selecting it on a sync producer returns a configuration error before sending metadata or transaction requests.
+
+Sync and async producers share record batch encoding. Uncompressed batches reserve space based on the
+key, value and header sizes. Both retain contiguous relative offsets within each partition. Async sends
+resolve each run of adjacent records with the same explicit topic and partition once. Automatic routing
+still advances round robin per record.
 
 Async producer cache hits borrow partition routes instead of copying all partition metadata. A
 `NotLeaderForPartition`, `LeaderNotAvailable`, or `UnknownTopicOrPartition` response clears that topic's route.
@@ -406,21 +424,51 @@ Async secure SASL acceptance checks:
 ./run-async-secure-tests
 ```
 
-Run the generated protocol codec benchmarks in release mode:
+Run the protocol benchmarks from the workspace root.
 
 ```bash
 cargo bench -p rustfs-kafka --bench protocol_serialization
+cargo bench -p rustfs-kafka --bench protocol_serialization -- validated_fetch_decode
 ```
 
-These fixed-input benchmarks measure generated Produce frame encoding and multi-batch Fetch decoding. They
-provide codec timings and throughput, not private adapter allocation costs or end-to-end broker throughput.
+The generated benchmarks time Produce frame encoding and multi-batch Fetch decoding. The
+`validated_fetch_decode` group also runs the client adapter shared by both consumers. It verifies keys,
+values, offsets and the final cursor before timing each case. It includes the response payload decoder,
+batch checks, owned conversion and drop, and excludes network IO and consumer state updates.
+
+### Concurrent writes and verified readback
+
+Use an existing, dedicated plaintext topic with no other writers, no compaction and at least one partition
+per worker. The example **appends data** to partitions starting at zero. It leaves the topic and records in
+place and never commits group offsets.
+
+```bash
+cargo test --locked -p rustfs-kafka-async --example roundtrip-stress
+cargo run --locked --release -p rustfs-kafka-async --example roundtrip-stress -- localhost:9092 kafka-rust-test 2 128 100 1024
+```
+
+Arguments after the host and topic are worker count, records per batch, rounds per worker, value bytes and
+an optional per-partition Fetch limit in bytes (default 4 MiB, maximum 64 MiB). The example above uses
+the defaults and exercises multiple Fetch pages. Each independent producer warms its route with one acknowledged
+record before timing. The measured run sends 25,600 records with `acks=all` and no compression. Throughput
+includes task startup and sequence generation. Batch P50/P95/P99 in microseconds measure `send_all` through
+acknowledgement. Each send has a 30-second timeout. A failed or timed-out send may already have reached Kafka.
+
+The sync reader checks the change in each end offset and reads all 25,602 records, including warmup.
+It verifies contiguous offsets, sequence keys and partition-specific values. Unexpected records, missing
+progress or an incorrect count fail the run. Fetch throughput includes verification. Compare identical
+settings on a quiet host and broker and keep all four A1-B1-B2-A2 measurements. Treat results as
+inconclusive if either revision drifts by more than 15 percent.
+
+### Isolated CPU measurements
 
 Run the ignored consumer progress CPU measurement separately, with no concurrent builds or broker tests:
 
 ```bash
-cargo test -p rustfs-kafka-async --release --lib consumer::consumer_progress_bench::native_consumer_progress_cpu_bench -- --ignored --exact --nocapture --test-threads=1
+KAFKA_PROGRESS_BENCH_VARIANT=candidate cargo test -p rustfs-kafka-async --release --lib consumer::consumer_progress_bench::native_consumer_progress_cpu_bench -- --ignored --exact --nocapture --test-threads=1
 ```
 
+Set `KAFKA_PROGRESS_BENCH_VARIANT` to `baseline` or `candidate` to label samples. The default is `local`.
 This measures the production Fetch identity/offset validation, prefix filtering, staging, and progress publication
 for two layouts of 1000 topic/partition pairs with populated progress maps. Setup, decoding, network IO, commit,
 map reset, and result verification are outside timing. The default is 256 warmup calls and nine samples of 1024

@@ -115,6 +115,33 @@ fn assert_codec_without_progress(records: Bytes) {
 }
 
 #[test]
+fn top_level_fetch_errors_suppress_partition_data_in_owned_conversions() {
+    let failed = response(Some(encode(&[record(7)], KpCompression::None))).with_error_code(7);
+    let (owned, progress) = convert_fetch_response_with_progress(failed.clone(), 1).into_parts();
+    assert_eq!(progress.next_offset(0, 0), None);
+    for converted in [owned, convert_fetch_response(failed, 1)] {
+        assert!(matches!(
+            converted.topics[0].partitions[0]
+                .data()
+                .unwrap_err()
+                .as_ref(),
+            Error::Kafka(KafkaCode::RequestTimedOut)
+        ));
+    }
+}
+
+#[test]
+fn overflowing_absolute_timestamps_cannot_publish_progress_even_in_release() {
+    for (base, delta) in [(i64::MAX, 2), (i64::MIN, 1)] {
+        // Zigzag deltas +1 and -1 are valid varints, but the sum must fit i64.
+        let mut batch = batch_with_record_body(&[0, delta, 0, 1, 1, 0]).to_vec();
+        batch[27..35].copy_from_slice(&base.to_be_bytes());
+        rewrite_crc(&mut batch);
+        assert_codec_without_progress(batch.into());
+    }
+}
+
+#[test]
 fn control_commit_and_abort_are_hidden_but_advance_verified_progress() {
     let records = concatenate(&[
         encode(&[record(3)], KpCompression::None),
@@ -304,6 +331,66 @@ fn max_minus_one_record_and_next_max_are_accepted_but_header_overflow_is_rejecte
 }
 
 #[test]
+fn partition_limit_defers_every_cut_of_a_second_batch_only_with_verified_progress() {
+    let first = encode(&[record(4)], KpCompression::None);
+    let second = encode(&[record(5)], KpCompression::None);
+    for cut in 1..second.len() {
+        let page = concatenate(&[first.clone(), second.slice(..cut)]);
+        let max = i32::try_from(page.len()).unwrap();
+        let raw = response(Some(page.clone()));
+        let (owned, progress) = convert_fetch_response_for_request(
+            raw.clone(),
+            1,
+            &[("other", 9, 4, 1), ("topic", 9, 4, max)],
+        )
+        .into_parts();
+        let messages = &owned.topics[0].partitions[0].data().unwrap().messages;
+        assert_eq!(messages.len(), 1, "cut={cut}");
+        assert_eq!(messages[0].offset, 4);
+        assert_eq!(progress.next_offset(0, 0), Some(5));
+        assert_codec_without_progress(page);
+        for target in [
+            ("topic", 9, 4, max + 1),
+            ("topic", 9, 4, max - 1),
+            ("topic", 9, 5, max),
+            ("topic", 8, 4, max),
+            ("other", 9, 4, max),
+        ] {
+            let (owned, progress) =
+                convert_fetch_response_for_request(raw.clone(), 1, &[target]).into_parts();
+            assert!(owned.topics[0].partitions[0].data().is_err());
+            assert_eq!(progress.next_offset(0, 0), None);
+        }
+    }
+}
+
+#[test]
+fn partition_limit_never_excuses_a_corrupt_batch_or_an_incomplete_first_batch() {
+    let first = encode(&[record(4)], KpCompression::None);
+    let second = encode(&[record(5)], KpCompression::None);
+    let mut corrupt = second.to_vec();
+    *corrupt.last_mut().unwrap() ^= 1;
+    let mut bad_magic = second[..17].to_vec();
+    bad_magic[16] = 3;
+    let mut bad_size = second[..17].to_vec();
+    bad_size[8..12].copy_from_slice(&(-1i32).to_be_bytes());
+    for page in [
+        first.slice(..17),
+        concatenate(&[first.clone(), corrupt.into()]),
+        concatenate(&[first.clone(), bad_magic.into()]),
+        concatenate(&[first.clone(), bad_size.into()]),
+        concatenate(&[first.clone(), first.slice(..17)]),
+    ] {
+        let max = i32::try_from(page.len()).unwrap();
+        let (owned, progress) =
+            convert_fetch_response_for_request(response(Some(page)), 1, &[("topic", 9, 4, max)])
+                .into_parts();
+        assert!(owned.topics[0].partitions[0].data().is_err());
+        assert_eq!(progress.next_offset(0, 0), None);
+    }
+}
+
+#[test]
 fn corrupt_or_truncated_tail_discards_preceding_messages_and_progress() {
     let valid = encoded_records(KpCompression::None, 4);
     let mut corrupt = encoded_records(KpCompression::None, 5).to_vec();
@@ -417,9 +504,9 @@ fn bounded_varint_decodes_signed_extremes_without_consuming_the_next_field() {
     for &(encoded, expected) in cases {
         let mut bytes = encoded.to_vec();
         bytes.push(0xa5);
-        let mut bytes = Bytes::from(bytes);
+        let mut bytes = bytes.as_slice();
         assert_eq!(read_record_varint(&mut bytes).unwrap(), expected);
-        assert_eq!(bytes.as_ref(), &[0xa5]);
+        assert_eq!(bytes, &[0xa5]);
     }
 }
 
@@ -433,15 +520,15 @@ fn bounded_varint_rejects_truncated_overflowing_and_unterminated_values() {
         &[0x80, 0x80, 0x80, 0x80, 0x80],
     ];
     for &encoded in cases {
-        let mut bytes = Bytes::copy_from_slice(encoded);
+        let mut bytes = encoded;
         assert!(matches!(
             read_record_varint(&mut bytes),
             Err(Error::Protocol(crate::error::ProtocolError::Codec))
         ));
     }
-    let mut bytes = Bytes::from_static(&[0x80, 0x80, 0x80, 0x80, 0x80, 0]);
+    let mut bytes: &[u8] = &[0x80, 0x80, 0x80, 0x80, 0x80, 0];
     assert!(read_record_varint(&mut bytes).is_err());
-    assert_eq!(bytes.as_ref(), &[0]);
+    assert_eq!(bytes, &[0]);
 }
 
 #[test]
@@ -457,12 +544,12 @@ fn bounded_varlong_accepts_full_width_values_without_consuming_the_next_field() 
     for &(encoded, expected) in cases {
         let mut bytes = encoded.to_vec();
         bytes.push(0xa5);
-        let mut bytes = Bytes::from(bytes);
+        let mut bytes = bytes.as_slice();
         assert_eq!(
             read_record_unsigned_varint(&mut bytes, 10, 1).unwrap(),
             expected
         );
-        assert_eq!(bytes.as_ref(), &[0xa5]);
+        assert_eq!(bytes, &[0xa5]);
     }
 }
 
@@ -476,17 +563,17 @@ fn bounded_varlong_rejects_truncated_overflowing_and_unterminated_values() {
         &[0x80; 10],
     ];
     for &encoded in cases {
-        let mut bytes = Bytes::copy_from_slice(encoded);
+        let mut bytes = encoded;
         assert!(matches!(
             read_record_unsigned_varint(&mut bytes, 10, 1),
             Err(Error::Protocol(crate::error::ProtocolError::Codec))
         ));
     }
-    let mut bytes = Bytes::from_static(&[
+    let mut bytes: &[u8] = &[
         0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
-    ]);
+    ];
     assert!(read_record_unsigned_varint(&mut bytes, 10, 1).is_err());
-    assert_eq!(bytes.as_ref(), &[0]);
+    assert_eq!(bytes, &[0]);
 }
 
 fn assert_sdk_and_converter_accept_null_record(batch: Bytes) {

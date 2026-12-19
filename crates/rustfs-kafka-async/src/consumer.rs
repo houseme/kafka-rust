@@ -13,8 +13,10 @@ use kafka_protocol::messages::{
 use kafka_protocol::messages::{FindCoordinatorResponse, MetadataResponse};
 use kafka_protocol::protocol::StrBytes;
 use rustfs_kafka::client::SecurityConfig;
+#[cfg(test)]
+use rustfs_kafka::client::fetch_kp::convert_fetch_response_with_progress;
 use rustfs_kafka::client::fetch_kp::{
-    FetchProgress, OwnedFetchResponse, convert_fetch_response_with_progress,
+    FetchProgress, OwnedFetchResponse, convert_fetch_response_for_request,
 };
 use rustfs_kafka::consumer::{FetchOffset, MessageSets};
 use rustfs_kafka::error::{ConsumerError, Error, KafkaCode, ProtocolError, Result};
@@ -360,22 +362,25 @@ impl NativeConsumer {
             ));
         }
 
-        let client_id = self.client.client_id().to_owned();
         let mut owned_responses = Vec::with_capacity(by_broker.len());
 
         for (broker, tps) in by_broker {
-            let (header, request) = build_fetch_request(correlation, &client_id, &tps);
+            let (header, request) = build_fetch_request(correlation, self.client.client_id(), &tps);
             let client = &mut self.client;
             let response = async {
                 let conn = client.get_connection(broker).await?;
                 send_kp_request(conn, &header, &request, API_VERSION_FETCH).await?;
-                get_kp_response::<FetchResponse>(conn, API_VERSION_FETCH).await
+                let response = get_kp_response::<FetchResponse>(conn, API_VERSION_FETCH).await?;
+                if let Some(code) = map_kafka_code(response.error_code) {
+                    return Err(Error::Kafka(code));
+                }
+                Ok(response)
             }
             .await;
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if matches!(error, Error::Connection(_)) {
+                    if matches!(error, Error::Connection(_)) || is_leader_error(&error) {
                         self.metadata_refresh_needed = true;
                         self.last_partial_metadata_refresh = None;
                     }
@@ -383,7 +388,7 @@ impl NativeConsumer {
                 }
             };
             let (mut owned, progress) =
-                convert_fetch_response_with_progress(response, correlation).into_parts();
+                convert_fetch_response_for_request(response, correlation, &tps).into_parts();
             if let Err(error) = validate_and_trim_fetch_response(&mut owned, &progress, &tps) {
                 if is_leader_error(&error) {
                     self.metadata_refresh_needed = true;
@@ -1103,21 +1108,19 @@ fn validate_and_trim_fetch_response(
     progress: &FetchProgress,
     requested: &[(&str, i32, i64, i32)],
 ) -> Result<()> {
-    let mut grouped: HashMap<&str, Vec<(i32, i64)>> = HashMap::new();
+    let mut remaining: HashMap<&str, Vec<(i32, i64)>> = HashMap::new();
     for run in requested.chunk_by(|left, right| left.0 == right.0) {
-        grouped.entry(run[0].0).or_default().extend(
+        remaining.entry(run[0].0).or_default().extend(
             run.iter()
                 .map(|&(_, partition, offset, _)| (partition, offset)),
         );
     }
-    let mut remaining = HashMap::with_capacity(grouped.len());
-    for (topic, partitions) in grouped {
-        remaining.insert(topic, RequestedFetchOffsets::new(partitions)?);
-    }
+    // Build one partition lookup at a time, dropping it after this topic.
     for (topic_index, topic) in response.topics.iter_mut().enumerate() {
-        let mut partitions = remaining
+        let requested = remaining
             .remove(topic.topic.as_str())
             .ok_or(Error::Protocol(ProtocolError::Codec))?;
+        let mut partitions = RequestedFetchOffsets::new(requested)?;
         for (partition_index, partition) in topic.partitions.iter_mut().enumerate() {
             let requested_offset = partitions
                 .take(partition.partition)
@@ -1130,8 +1133,13 @@ fn validate_and_trim_fetch_response(
                     progress.next_offset(topic_index, partition_index),
                 )?;
                 // Brokers may return a whole batch before fetch_offset.
-                data.messages
-                    .retain(|message| message.offset >= requested_offset);
+                if data
+                    .messages
+                    .first()
+                    .is_some_and(|m| m.offset < requested_offset)
+                {
+                    data.messages.retain(|m| m.offset >= requested_offset);
+                }
             }
         }
         if !partitions.is_empty() {
@@ -1144,19 +1152,21 @@ fn validate_and_trim_fetch_response(
     // Malformed identities or numeric offsets take precedence over a broker's
     // retriable error; retrying must not hide a malformed response envelope.
     // The shared decoder also rejects malformed batch headers and ordering.
+    let mut broker_error = None;
     for topic in &response.topics {
         for partition in &topic.partitions {
-            if let Err(error) = &partition.data
-                && !matches!(error.as_ref(), Error::TopicPartitionError { .. })
-            {
-                return Err(fetch_partition_error(error));
+            if let Err(error) = &partition.data {
+                match error.as_ref() {
+                    Error::TopicPartitionError { error_code, .. } => {
+                        broker_error.get_or_insert(*error_code);
+                    }
+                    _ => return Err(fetch_partition_error(error)),
+                }
             }
         }
     }
-    for topic in &response.topics {
-        for partition in &topic.partitions {
-            partition.data().map_err(fetch_partition_error)?;
-        }
+    if let Some(code) = broker_error {
+        return Err(Error::Kafka(code));
     }
     Ok(())
 }

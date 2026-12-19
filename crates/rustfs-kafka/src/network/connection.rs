@@ -312,18 +312,15 @@ fn configure_tcp_socket(socket: &socket2::Socket) -> std::io::Result<()> {
 
 pub(crate) fn read_exact_bytes(reader: &mut impl Read, size: u64) -> Result<bytes::Bytes> {
     let len = usize::try_from(size).map_err(|_| crate::error::Error::codec())?;
-    if len == 0 {
-        return Ok(bytes::Bytes::new());
-    }
     let mut buffer = Vec::new();
-    buffer.try_reserve_exact(len).map_err(|error| {
-        crate::error::Error::from(std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))
-    })?;
-    // Keep the slice length exact even if the allocator supplies more capacity.
-    // Initialized bytes permit safe Read implementations without read-to-end
-    // growth or an EOF probe that could touch the following frame.
-    buffer.resize(len, 0);
-    reader.read_exact(&mut buffer)?;
+    while buffer.len() < len {
+        let start = buffer.len();
+        super::reserve_response_chunk(&mut buffer, len)?;
+        // Never expose bytes from the following frame, even when the
+        // allocator supplies more capacity than requested.
+        buffer.resize(buffer.capacity().min(len), 0);
+        reader.read_exact(&mut buffer[start..])?;
+    }
     Ok(bytes::Bytes::from(buffer))
 }
 
@@ -526,6 +523,32 @@ mod response_buffer_tests {
             let len = limit.min(buf.len());
             self.bytes.read(&mut buf[..len])
         }
+    }
+
+    #[test]
+    fn response_buffer_grows_only_after_receiving_data() {
+        struct Empty;
+        impl Read for Empty {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(buf.len() <= 1024 * 1024);
+                Ok(0)
+            }
+        }
+        assert!(matches!(
+            read_exact_bytes(&mut Empty, 8 * 1024 * 1024),
+            Err(Error::Connection(ConnectionError::Io(error))) if error.kind() == ErrorKind::UnexpectedEof
+        ));
+    }
+
+    #[test]
+    fn large_response_preserves_the_following_frame_across_buffer_growth() {
+        let size = 3 * 1024 * 1024 + 7;
+        let mut data = vec![0x42; size];
+        data.extend_from_slice(b"next");
+        let mut reader = data.as_slice();
+        let frame = read_exact_bytes(&mut reader, u64::try_from(size).unwrap()).unwrap();
+        assert_eq!(frame, &data[..size]);
+        assert_eq!(reader, b"next");
     }
 
     #[test]

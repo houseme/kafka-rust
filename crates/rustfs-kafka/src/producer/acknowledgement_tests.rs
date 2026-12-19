@@ -116,7 +116,7 @@ fn empty_send_all_succeeds_without_contacts_in_both_ack_modes() {
 
 #[test]
 fn aggregate_ack_guard_allows_disjoint_same_topic_wrappers_from_different_brokers() {
-    let expected = HashSet::from([("t", 0), ("t", 1)]);
+    let mut expected = HashMap::from([(("t", 0), false), (("t", 1), false)]);
     let confirms = vec![
         ProduceConfirm {
             topic: "t".into(),
@@ -133,7 +133,7 @@ fn aggregate_ack_guard_allows_disjoint_same_topic_wrappers_from_different_broker
             }],
         },
     ];
-    assert!(validate_produce_acknowledgements(&confirms, &expected).is_ok());
+    assert!(validate_produce_acknowledgements(&confirms, &mut expected).is_ok());
 }
 
 fn mock_producer(

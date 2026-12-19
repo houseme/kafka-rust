@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Sync and async clients reject top-level Fetch errors even when the broker includes records. Timestamp
+  overflow now returns a codec error consistently in debug and release builds.
+- Fetch can resume when the broker cuts a later batch at the partition byte limit. Both clients retain
+  only verified complete batches, preventing a busy partition from repeatedly failing at the same offset.
+
+### Changed
+
+- Response buffers initially reserve up to 1 MiB and grow with incoming data. Fetch validates borrowed
+  record slices before decoding and skips prefix filtering when all records are in range.
+- Both producers share partition encoding and preallocate uncompressed batch buffers. Async sends reuse
+  routing for consecutive explicit targets. Sync sends track acknowledgements in the existing target map.
+
+### Added
+
+- Added a validated Fetch benchmark and a concurrent Kafka stress example with acknowledged batch latency
+  percentiles and per-record readback checks.
+
 ## [1.6.0] - 2026-12-17
 
 ### Breaking changes

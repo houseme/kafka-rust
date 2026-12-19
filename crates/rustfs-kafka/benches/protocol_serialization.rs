@@ -8,6 +8,7 @@ use kafka_protocol::records::{
     Compression as KpCompression, Record as KpRecord, RecordBatchDecoder, RecordBatchEncoder,
     RecordEncodeOptions, TimestampType,
 };
+use rustfs_kafka::client::fetch_kp::convert_fetch_response_with_progress;
 use rustfs_kafka::client::{decode_response_payload, encode_request_frame};
 use rustfs_kafka::producer::{Compression, Record};
 use std::hint::black_box;
@@ -84,6 +85,39 @@ fn bench_generated_fetch_decoding(c: &mut Criterion) {
         group.throughput(Throughput::Elements(u64::try_from(count).unwrap()));
         group.bench_function(BenchmarkId::new(count.to_string(), size), |b| {
             b.iter(|| black_box(decode_generated_fetch(black_box(payload.clone()))));
+        });
+    }
+    group.finish();
+}
+
+// Include the client adapter used by both consumers, including exact framing,
+// CRC checks, offset validation, owned messages and batch progress.
+fn bench_validated_fetch_decoding(c: &mut Criterion) {
+    let mut group = c.benchmark_group("validated_fetch_decode");
+    for (count, size) in CODEC_CASES.into_iter().chain([(1024, 64)]) {
+        let records = codec_records(count, size);
+        let payload = generated_fetch_payload(&records);
+        let decode = || {
+            let response =
+                decode_response_payload::<FetchResponse>(black_box(payload.clone()), FETCH_VERSION)
+                    .unwrap();
+            convert_fetch_response_with_progress(response, 1)
+        };
+        let (response, progress) = decode().into_parts();
+        let messages = &response.topics[0].partitions[0].data().unwrap().messages;
+        assert_eq!(
+            progress.next_offset(0, 0),
+            Some(i64::try_from(count).unwrap())
+        );
+        assert_eq!(messages.len(), count);
+        for (message, record) in messages.iter().zip(&records) {
+            assert_eq!(message.offset, record.offset);
+            assert_eq!(Some(&message.key), record.key.as_ref());
+            assert_eq!(Some(&message.value), record.value.as_ref());
+        }
+        group.throughput(Throughput::Elements(u64::try_from(count).unwrap()));
+        group.bench_function(BenchmarkId::new(count.to_string(), size), |b| {
+            b.iter(&decode)
         });
     }
     group.finish();
@@ -185,6 +219,7 @@ criterion_group!(
     bench_record_serialization,
     bench_compression_enum,
     bench_generated_produce_encoding,
-    bench_generated_fetch_decoding
+    bench_generated_fetch_decoding,
+    bench_validated_fetch_decoding
 );
 criterion_main!(benches);

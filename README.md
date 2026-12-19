@@ -68,7 +68,12 @@ only the codecs you need, for example `features = ["security", "gzip"]`.
 
 - Sync request frames are written completely and flushed before waiting for a response.
 - Both clients support bracketed IPv6 bootstrap endpoints and IPv6 broker addresses returned by metadata and coordinator discovery.
-- Fetch responses decode every record batch in each partition; Produce batches use contiguous relative offsets.
+- Sync and async clients reject top-level Fetch errors before delivering records or advancing positions.
+  Successful responses validate every batch, including timestamp and offset arithmetic.
+- When a partition byte limit cuts through a later batch, both clients return the verified complete batches.
+  Consumers resume at the end of the last complete batch. A corrupt complete batch still fails the poll.
+- Both transports initially reserve up to 1 MiB for a response and grow the buffer as data arrives.
+  A complete large frame still requires memory for its full size.
 - Sync consumers honor `pause`/`resume` in regular and retry fetches. Committed offsets at the earliest retained
   position remain valid. Failed polls preserve fetch progress and outstanding retries.
 - Async consumers initialize from committed offsets, then use the configured fallback for partitions without a
@@ -80,7 +85,8 @@ only the codecs you need, for example `features = ["security", "gzip"]`.
   the next send refreshes metadata and the failed send returns its original error. A leader discovered on the
   final allowed metadata refresh is used for the current send.
 - `AsyncProducer::send_all` batches records by broker, topic, and partition, sending one Produce request per broker.
-  It preserves partition order and supports the same compression and acknowledgement settings as `send`.
+  Consecutive records with the same explicit target share a route lookup. Automatic partitioning still rotates
+  per record. Both producers encode contiguous relative offsets within each partition.
 - Batch producers retain unconfirmed records after failed flushes and retire only uniquely confirmed partitions.
   Further `send` calls require an explicit `flush` or `clear` while a failed batch remains pending.
 - Async typed requests validate correlation and consume the complete response. Interrupted or failed connections
@@ -142,6 +148,10 @@ cargo build
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 ```
+
+The [benchmark and stress testing guide](docs/usage-guide.md#6-integration-testing-and-protocol-benchmarks)
+covers validated Fetch decoding and concurrent acknowledged writes with full readback. The
+`roundtrip-stress` example appends records to a dedicated Kafka test topic.
 
 Integration tests (Docker required):
 
