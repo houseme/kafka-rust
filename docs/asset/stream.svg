@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 820 640" fill="none">
+  <title>Kafka message streams</title>
+  <defs>
+    <pattern id="grid" width="92" height="48" patternUnits="userSpaceOnUse">
+      <path d="m0 0 92 48M92 0 0 48" stroke="#d1d5db" stroke-width=".85"/>
+      <circle cx="46" cy="24" r="1.45" fill="#b8bec5"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset=".5" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="field">
+      <ellipse cx="418" cy="325" rx="425" ry="322" fill="url(#fade)"/>
+    </mask>
+    <linearGradient id="top" x1=".1" y1=".3" x2=".83" y2=".7">
+      <stop stop-color="#ff9044"/><stop offset=".24" stop-color="#ff702a"/>
+      <stop offset=".7" stop-color="#ff5414"/><stop offset="1" stop-color="#ff6924"/>
+    </linearGradient>
+    <linearGradient id="amber">
+      <stop stop-color="#ff7130"/><stop offset=".016" stop-color="#ff8e42"/>
+      <stop offset=".06" stop-color="#ff611d"/><stop offset=".4" stop-color="#fc4811"/>
+      <stop offset=".467" stop-color="#ff6019"/><stop offset=".49" stop-color="#ff8030"/>
+      <stop offset=".516" stop-color="#ff5812"/><stop offset=".55" stop-color="#e73703"/>
+      <stop offset=".84" stop-color="#fa4d06"/><stop offset=".96" stop-color="#ed3c06"/>
+      <stop offset=".995" stop-color="#ff6210"/><stop offset="1" stop-color="#ffc37b"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#ffe3b9"/><stop offset=".5" stop-color="#fff" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#ffda9c" stop-opacity=".8"/>
+    </linearGradient>
+    <linearGradient id="porcelain">
+      <stop stop-color="#e3e6ea"/><stop offset=".018" stop-color="#fff"/>
+      <stop offset=".09" stop-color="#f4f5f7"/><stop offset=".36" stop-color="#f8f9fb"/>
+      <stop offset=".47" stop-color="#e8ebef"/><stop offset=".487" stop-color="#fff"/>
+      <stop offset=".51" stop-color="#e5e7ea"/><stop offset=".56" stop-color="#c6cbd3"/>
+      <stop offset=".8" stop-color="#e1e4e9"/><stop offset=".96" stop-color="#e9eaec"/>
+      <stop offset=".995" stop-color="#c6ccd6"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="surface" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#ccd0d6"/><stop offset=".45" stop-color="#eaecf0"/><stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <linearGradient id="shadow" x1=".5" y1=".6" x2=".5" y2="1">
+      <stop stop-color="#303544" stop-opacity=".23"/><stop offset="1" stop-color="#546176" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="led">
+      <stop stop-color="#ff5720"/><stop offset=".44" stop-color="#ffa145"/><stop offset="1" stop-color="#ff3d00"/>
+    </linearGradient>
+    <filter id="wide" x="-60%" y="-80%" width="220%" height="260%"><feGaussianBlur stdDeviation="19"/></filter>
+    <filter id="mid" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="small" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="2"/></filter>
+    <!-- The tile and all signal paths use the same axonometric projection. -->
+    <path id="tile" d="M-173-13-25-90Q0-103 25-90L173-13Q198 0 173 13L25 90Q0 103-25 90L-173 13Q-198 0-173-13Z"/>
+    <path id="wall" d="M-185.5 0H185.5V46Q185.5 54 173 60L25 137Q0 150-25 137L-173 60Q-185.5 54-185.5 46Z"/>
+    <path id="edge" d="M-185.5 0Q-185.5 6.5-173 13L-25 90Q0 103 25 90L173 13Q185.5 6.5 185.5 0"/>
+    <g id="server">
+      <use xlink:href="#wall" y="3" fill="#9fa6b0"/>
+      <use xlink:href="#wall" y="2" fill="url(#porcelain)"/>
+      <use xlink:href="#wall" fill="url(#porcelain)" stroke="#bbc1cb" stroke-width=".85"/>
+      <use xlink:href="#edge" y="44" stroke="white" stroke-width="2" opacity=".6"/>
+      <use xlink:href="#tile" fill="url(#surface)" stroke="#fff" stroke-width="2"/>
+      <use xlink:href="#tile" y="-10" fill="url(#shadow)" filter="url(#mid)"/>
+      <use xlink:href="#tile" y="-15" fill="#3e4249" opacity=".32" filter="url(#mid)"/>
+      <g transform="matrix(1 .52 0 1 -157 44)">
+        <rect width="38" height="8" rx="4" fill="#fff"/>
+        <rect width="38" height="7" rx="3.5" fill="#c6cbd0"/>
+        <rect width="36" height="6" y=".6" x="1" rx="3" fill="url(#led)"/>
+        <circle cx="52" cy="4" r="3.5" fill="#bfc4cb"/>
+        <circle cx="65" cy="4" r="3.5" fill="#bfc4cb"/>
+      </g>
+      <g transform="matrix(1 -.52 0 1 82 63)" stroke-width="3" stroke-linecap="round">
+        <path id="fins" d="M0 0v15M8 0v15M16 0v15M24 0v15M32 0v15M40 0v15M48 0v15M56 0v15M64 0v15M72 0v15" stroke="#9fa7b4"/>
+        <use xlink:href="#fins" x="2" y="1" style="filter:brightness(1.6)"/>
+      </g>
+    </g>
+    <g id="kafka" stroke-width="11" transform="matrix(1 .52 -1 .52 7 -7)">
+      <circle cx="-20" cy="0" r="20"/>
+      <circle cx="-20" cy="-62" r="15"/>
+      <circle cx="-20" cy="62" r="15"/>
+      <circle cx="34" cy="-31" r="15"/>
+      <circle cx="34" cy="31" r="15"/>
+      <path d="M-20-20V-47M-20 20V47M-3-10 21-24M-3 10 21 24"/>
+    </g>
+    <g id="packet" stroke-linejoin="round" stroke-width=".8">
+      <path d="m-20 0 20-10 20 10L0 11Z" fill="#515967" opacity=".2" filter="url(#small)"/>
+      <path d="m0 8-18-9v-21l18 9Z" fill="url(#porcelain)" stroke="#bcc3cd"/>
+      <path d="m0 8 18-9v-21l-18 9Z" fill="#ccd1d9" stroke="#b2b9c5"/>
+      <path d="m-18-22 18-9 18 9-18 9Z" fill="white" stroke="#c5c9d1"/>
+    </g>
+    <g id="event" stroke-linejoin="round" stroke-width=".9">
+      <path d="m-20 0 20-10 20 10L0 11Z" fill="#c75d17" opacity=".34" filter="url(#small)"/>
+      <path d="m0 8-18-9v-21l18 9Z" fill="#ff6b23" stroke="#fe5a0a"/>
+      <path d="m0 8 18-9v-21l-18 9Z" fill="#f04605" stroke="#f34e00"/>
+      <path d="m-18-22 18-9 18 9-18 9Z" fill="#ff9953" stroke="#ffb073"/>
+      <path d="m-17-22 17 9 17-9M0-13V7" stroke="#ffb27f"/>
+    </g>
+    <g id="port">
+      <ellipse rx="10" ry="5.4" fill="white" stroke="#ff7a39" stroke-width="1.4"/>
+      <ellipse rx="5" ry="2.7" fill="#ff601a"/>
+    </g>
+    <path id="cross" d="M-6 0H6M0-6V6" stroke="#9199a4" stroke-width="1.35"/>
+    <path id="in" d="M-30 92 232 229Q246 236 232 243L168 276Q154 283 168 290L340 380"/>
+    <path id="out" d="M454 426 610 507Q624 514 638 507L704 473Q718 466 732 473L861 540"/>
+    <path id="north" d="M485 340 658 250Q672 243 658 236L588 200Q574 193 588 186L850 49"/>
+    <path id="south" d="M371 382 213 464Q199 471 185 464L127 434Q113 427 99 434L-25 499"/>
+    <path id="extra" d="M196 627 356 544Q370 537 356 530L312 507Q298 500 312 493L400 447M491 381 695 275Q709 268 723 275L840 336M491 407 695 301Q709 294 723 301L840 362M0 300 95 250Q109 243 123 250L153 266M267 68 424 150M529 485 695 571"/>
+  </defs>
+
+  <g mask="url(#field)">
+    <rect width="820" height="640" fill="url(#grid)" opacity=".67"/>
+    <g stroke="#9ca5b1" stroke-width="1.3">
+      <use xlink:href="#in" y="-26"/><use xlink:href="#in" y="26"/>
+      <use xlink:href="#out" y="26"/><use xlink:href="#out" y="-26"/>
+      <use xlink:href="#north" y="-26"/><use xlink:href="#north" y="26"/>
+      <use xlink:href="#south" y="26"/><use xlink:href="#south" y="-26"/>
+      <use xlink:href="#extra" stroke-dasharray="4 5"/>
+    </g>
+    <g stroke="#ff854c" stroke-width="1.8">
+      <use xlink:href="#in"/><use xlink:href="#out"/>
+      <use xlink:href="#north"/><use xlink:href="#south"/>
+    </g>
+    <g class="stream" stroke="#f54c00" stroke-linecap="round" stroke-width="3.6" stroke-dasharray="14 200">
+      <use xlink:href="#in"/><use xlink:href="#out"/>
+      <use xlink:href="#north"/><use xlink:href="#south"/>
+    </g>
+  </g>
+  <use xlink:href="#cross" x="197" y="120"/><use xlink:href="#cross" x="77" y="362"/>
+  <use xlink:href="#cross" x="690" y="129"/><use xlink:href="#cross" x="566" y="553"/>
+  <use xlink:href="#cross" x="725" y="377"/>
+  <use xlink:href="#port" x="205" y="215"/><use xlink:href="#port" x="634" y="223"/>
+  <use xlink:href="#port" x="285" y="426"/><use xlink:href="#port" x="567" y="485"/>
+  <use xlink:href="#packet" transform="translate(110 191) scale(.68)"/>
+  <use xlink:href="#event" transform="translate(151 187) scale(1.06)"/>
+  <use xlink:href="#packet" transform="translate(241 142) scale(.64)"/>
+  <use xlink:href="#packet" transform="translate(602 153) scale(.83)"/>
+  <use xlink:href="#event" transform="translate(651 153) scale(.87)"/>
+  <use xlink:href="#packet" transform="translate(681 238) scale(.55)"/>
+  <use xlink:href="#packet" transform="translate(193 329) scale(.8)"/>
+  <use xlink:href="#packet" transform="translate(714 300) scale(.95)"/>
+  <use xlink:href="#packet" transform="translate(133 437) scale(.76)"/>
+  <use xlink:href="#event" transform="translate(182 462) scale(1.17)"/>
+  <use xlink:href="#packet" transform="translate(242 475) scale(1.04)"/>
+  <use xlink:href="#packet" transform="translate(308 502) scale(.75)"/>
+  <use xlink:href="#packet" transform="translate(608 478) scale(.74)"/>
+  <use xlink:href="#event" transform="translate(654 497) scale(1.17)"/>
+  <use xlink:href="#packet" transform="translate(703 449) scale(.96)"/>
+  <g transform="translate(417 209)">
+    <use xlink:href="#tile" y="227" fill="#536074" opacity=".31" filter="url(#wide)"/>
+    <use xlink:href="#tile" y="211" fill="#545862" opacity=".22" filter="url(#mid)"/>
+    <use xlink:href="#server" y="151"/>
+    <use xlink:href="#server" y="77"/>
+    <use xlink:href="#tile" y="63" fill="#ff6412" opacity=".48" filter="url(#mid)"/>
+    <use xlink:href="#wall" y="3" fill="#ff7823"/>
+    <use xlink:href="#wall" fill="url(#amber)"/>
+    <use xlink:href="#edge" y="44" stroke="#ff9554" stroke-width="2.2" opacity=".68"/>
+    <use xlink:href="#edge" y="40" stroke="#ee3800" stroke-width="1.3" opacity=".8"/>
+    <use xlink:href="#edge" y="5" stroke="#ffba61" stroke-width="5" opacity=".38" filter="url(#small)"/>
+    <use xlink:href="#tile" fill="url(#top)" stroke="url(#rim)" stroke-width="2"/>
+    <use xlink:href="#tile" transform="scale(.958)" stroke="#ffe7bf" opacity=".49"/>
+    <use xlink:href="#kafka" y="5" stroke="#bd3400" opacity=".46" filter="url(#small)"/>
+    <use xlink:href="#kafka" y="3" stroke="#ffd6ba"/>
+    <use xlink:href="#kafka" stroke="#fff"/>
+  </g>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .stream { animation: stream 5s linear infinite }
+      @keyframes stream { to { stroke-dashoffset: -214 } }
+    }
+  </style>
+</svg>
