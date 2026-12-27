@@ -686,7 +686,7 @@ mod proptests {
     use proptest::prelude::*;
 
     proptest! {
-        /// KafkaCode::from_protocol never panics for any i16 input
+        /// `KafkaCode::from_protocol` never panics for any i16 input
         #[test]
         fn kafka_code_from_any_i16(code in proptest::num::i16::ANY) {
             let _ = KafkaCode::from_protocol(code);
@@ -698,7 +698,7 @@ mod proptests {
             assert_eq!(KafkaCode::from_protocol(code), Some(KafkaCode::Unknown));
         }
 
-        /// Error::with_broker_context always produces a string containing broker
+        /// `Error::with_broker_context` always produces a string containing broker
         #[test]
         fn broker_context_chainable(broker in "[a-z]{1,20}") {
             let err = Error::no_host_reachable();
@@ -708,7 +708,7 @@ mod proptests {
             assert!(msg.contains("Produce"));
         }
 
-        /// is_retriable is safe to call on any error variant
+        /// `is_retriable` is safe to call on any error variant
         #[test]
         fn is_retriable_safe(code in proptest::num::i16::ANY) {
             if let Some(kafka_code) = KafkaCode::from_protocol(code) {
